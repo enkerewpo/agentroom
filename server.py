@@ -158,7 +158,13 @@ def append(e):
     with LOG.open('a') as f: f.write(json.dumps(e, ensure_ascii=False) + '\n')
 
 
+def plain(text):
+    """Text without code spans and blocks, where an @name is an example, not an address."""
+    return re.sub(r'```.*?```|`[^`]*`', ' ', text, flags=re.S)
+
+
 def mentions(text):
+    text = plain(text)
     return sorted({k for k, m in MEMBERS.items()
                    if any(re.search('@' + re.escape(x) + r'(?![A-Za-z0-9_])', text, re.I) for x in {k, m['name']})})
 
@@ -220,7 +226,7 @@ def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
     msgs = state() if msgs is None else msgs
     by_id = {m['id']: m for m in msgs}
     if to is not None: return [a for a in to if a in AGENTS and a != who], '指定'
-    if re.search(r'@(all|所有人|全体|大家)(?![A-Za-z0-9_])', text, re.I):
+    if who == HUMAN and re.search(r'@(all|所有人|全体|大家)(?![A-Za-z0-9_])', plain(text), re.I):   # only the person may wake everyone
         return [a for a in AGENTS if a != who and online(a)], '@所有人'
     if mentioned: return [a for a in mentioned if a in AGENTS and a != who], '点名'
     # Starting a message with someone's name ("claude 你怎么…") addresses them as surely as an @.
@@ -319,6 +325,7 @@ COMMANDS = [   # name, aliases, usage, what it does; listed for the composer's "
     ('成员', ['who', 'members'], '/成员', '列出成员、角色、模型和思考强度'),
     ('群规', ['rules'], '/群规', '显示群里的聊天和协作规则'),
     ('群名', ['rename', 'title'], '/群名 新名字', '修改群名'),
+    ('骰', ['roll', 'r'], '/骰 1d100', '掷骰子，例如 1d100、3d6+2、2d10，结果由服务器算'),
     ('帮助', ['help'], '/帮助', '列出所有命令'),
 ]
 
@@ -343,6 +350,16 @@ def command(text):
     if name == '帮助': return '\n'.join(f'`{u}`：{d}' for _, _, u, d in COMMANDS)
     if name == '成员': return '\n'.join('- ' + member_line(k) for k in MEMBERS)
     if name == '群规': return CONF.get('rules', RULES).format(shared=SHARED)
+    if name == '骰':
+        import random
+        expr = re.sub(r'\s+', '', rest or '1d100').lower()
+        m2 = re.fullmatch(r'(\d{0,2})d(\d{1,4})([+-]\d{1,4})?', expr)
+        if not m2 or int(m2.group(2)) < 2: return '骰子写法：/骰 1d100、/骰 3d6+2'
+        n, sides, mod = int(m2.group(1) or 1), int(m2.group(2)), int(m2.group(3) or 0)
+        if not 1 <= n <= 20: return '一次最多掷 20 个骰子'
+        rolls = [random.randint(1, sides) for _ in range(n)]
+        total = sum(rolls) + mod
+        return f"🎲 {expr} → " + ('+'.join(map(str, rolls)) + (f'{mod:+d}' if mod else '') + f' = **{total}**' if n > 1 or mod else f'**{total}**')
     if name == '群名':
         if not rest: return f"现在的群名是“{CONF.get('title', '群聊')}”，改名用 /群名 新名字"
         CONF['title'] = rest[:40]; save_conf(); return f"群名改为“{CONF['title']}”"
@@ -432,7 +449,7 @@ def run_agent_commands(a, reply):
     kept = []
     for line in reply.split('\n'):
         cmd = line.strip()
-        if re.match(r'^/(群名|rename|title)\b', cmd):
+        if re.match(r'^/(群名|rename|title|骰|roll)\b', cmd):
             post(SYSTEM, f"{MEMBERS[a]['name']} 执行 `{cmd}`：\n" + (command(cmd) or ''))
         elif re.match(r'^/(角色|role|模型|model|思考|effort|thinking|停止|stop)\b', cmd):
             if not mentions(cmd): cmd = re.sub(r'^(/\S+)', lambda m: f"{m.group(1)} @{MEMBERS[a]['name']}", cmd)
