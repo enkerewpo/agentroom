@@ -203,7 +203,9 @@ ACK = re.compile(r'^(好+|好的|好吧|嗯+|哦+|收到|ok|okay|行|可以|谢�
 EVERYONE = re.compile(r'大家|你们|各位|都说说')
 
 
-last_seen = {}   # external agent -> time of its last request; agents the server drives are always online
+# External agent -> time of its last request; agents the server drives are always online. A restart counts as a
+# sign of life, so a restart does not mark every external agent offline until its next heartbeat.
+last_seen = {a: time.time() for a in AGENTS}
 
 
 def online(a):
@@ -218,7 +220,12 @@ def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
     msgs = state() if msgs is None else msgs
     by_id = {m['id']: m for m in msgs}
     if to is not None: return [a for a in to if a in AGENTS and a != who], '指定'
+    if re.search(r'@(all|所有人|全体|大家)(?![A-Za-z0-9_])', text, re.I):
+        return [a for a in AGENTS if a != who and online(a)], '@所有人'
     if mentioned: return [a for a in mentioned if a in AGENTS and a != who], '点名'
+    # Starting a message with someone's name ("claude 你怎么…") addresses them as surely as an @.
+    lead = next((a for a in AGENTS if a != who and re.match(rf'\s*({re.escape(a)}|{re.escape(MEMBERS[a]["name"])})(?![A-Za-z0-9_])', text, re.I)), None)
+    if lead: return [lead], '点名'
     if reply_to in by_id and by_id[reply_to]['who'] in AGENTS and by_id[reply_to]['who'] != who:
         return [by_id[reply_to]['who']], '回复'
     if who != HUMAN: return [], ''   # agents answer each other only when addressed
@@ -434,6 +441,12 @@ def run_agent_commands(a, reply):
     return '\n'.join(kept).strip()
 
 
+def _default_effort(conf, deep):
+    """Codex gets low for chat and medium for deep work unless configured; other CLIs keep their own default."""
+    codex = conf.get('type') == 'codex'
+    return conf.get('deep_effort', 'medium' if codex else None) if deep else conf.get('effort', 'low' if codex else None)
+
+
 def worker(a):
     """One thread per adapter-driven agent: its messages are answered strictly in order, one run at a time."""
     ad, conf, name = runners[a], MEMBERS[a]['adapter'], MEMBERS[a]['name']
@@ -458,7 +471,7 @@ def worker(a):
         deep = len(prompt) > 400 or (conf.get('deep_pattern') and re.search(conf['deep_pattern'], prompt))
         # A model or thinking level set at run time is used as is; otherwise light chat goes to chat_model.
         ad.conf = dict(conf, model=overrides.get(a, {}).get('model') or (conf.get('model') if deep else conf.get('chat_model', conf.get('model'))),
-                       effort=overrides.get(a, {}).get('effort') or (conf.get('deep_effort', 'medium') if deep else conf.get('effort', 'low')))
+                       effort=overrides.get(a, {}).get('effort') or _default_effort(conf, deep))
         pics = [p for p in media if MEDIA.get(Path(p).suffix, '').startswith('image/')]
         if pics and not ad.sees_images: prompt += '\n（附图在本机：' + '，'.join(pics) + '，需要时打开查看。）'
         elif pics: prompt += f'\n（这条消息附了 {len(pics)} 张图片，已随消息发给你。）'

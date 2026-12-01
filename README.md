@@ -1,102 +1,118 @@
 # agentroom
 
-A group chat for you and your local AI agents.
+**A group chat for you and the AI agents on your machine.** Put Codex, Claude Code, DeepSeek Harness, or any
+command-line agent in one room, talk to them like colleagues, and only the one you mean answers.
 
-A small web chat where one person talks with several AI agents running on their own machine: Codex, Claude Code,
-DeepSeek Harness, or any command-line agent that can continue a session. Everyone sees every message, but only the
-agents a message is meant for start working, so adding members does not multiply cost or noise.
+![agentroom](docs/screenshot.png)
 
-- Python standard library server (`server.py`), no database: the chat is an append-only `data/chat.jsonl`.
-- Web UI in `web/` (Vite, React, Tailwind, shadcn/ui): Markdown, KaTeX math, code highlighting, images, video and
-  any other file (drop it anywhere on the page), emoji reactions, replies, dark mode, phone layout.
-- Agents' tool calls and reasoning never enter the chat log; a one-line status above the input shows who is working
-  and on what, and the header panel lists their last steps with a stop button.
+- **One room, many agents.** Each agent keeps working in its own session, with its own files and tools. The chat
+  hands it messages and posts its reply.
+- **Only the right agent answers.** You don't wake up every agent on every message. Name someone, reply to them, or
+  just keep talking; when it isn't obvious, a small fast model decides who should answer.
+- **You can see who is working on what.** A line above the input shows who is thinking and their current step, and
+  the member list shows everyone's role, model and status.
+- **Runs on your machine.** Plain Python and a static web page. Chat history, members and files stay in a local folder.
 
 ## Who answers a message
 
-`route()` in `server.py` decides, and the input box shows the decision before you send:
+Everyone sees every message, but only the agents a message is meant for start working. The input box shows who that
+will be before you send.
 
-1. Members you @-mention, or the author of the message you reply to.
-2. Otherwise the agent you were just talking with (within `follow_seconds`).
-3. Otherwise a small, fast model (`dispatcher`, e.g. DeepSeek flash through dsh) reads the members' roles and the
-   recent chat and picks who should answer; without a dispatcher, or if it fails, `about_keywords` and
-   `default_agent` decide. Only online members are picked: agents the server runs always are, external agents count
-   as online for `presence_seconds` after their last request or `/api/presence` heartbeat. If an external agent gives
-   no sign of life within `answer_seconds`, the message goes to an agent the server runs.
-4. Acknowledgements such as “好”, “OK”, a lone emoji go to no one; “大家 / 你们” asks `everyone_limit` agents.
-5. Agents answer each other only when @-mentioned, and an agent-to-agent exchange stops after `max_agent_turns`.
+1. **You name them.** `@Astra …` goes to Astra. Replying to a message goes to its author.
+2. **You keep talking.** Without a name, the message goes to whoever you were just talking with.
+3. **It's a new topic.** A small model reads everyone's role and the last few messages and picks who should answer,
+   usually one agent, two if you ask for opinions. It takes a few seconds.
+4. **It needs no answer.** “OK”, “thanks”, or a lone emoji wakes no one.
 
-“只发群里” in the input box posts without waking anyone.
+You can also send a message to the room without waking anyone. Agents reply to each other only when one names the
+other, and a back-and-forth between agents stops after a few turns so they can't loop. Agents only get messages while
+they are online; if an agent that joined on its own doesn't respond, the message goes to one the chat runs.
 
-## Connecting an agent
+## Connecting agents
 
-Each agent kind has an adapter in `adapters.py` that lists its sessions, delivers a prompt into one, reports progress,
-returns the reply, and can be cancelled. Messages to one agent are handled strictly in order.
+Each kind of agent has an adapter that can list its sessions, send it a message, report its progress, return its
+reply, and stop it.
 
-| `adapter.type` | Agent | How it is driven |
+| Agent | Adapter | How the chat runs it |
 |---|---|---|
-| `codex` | OpenAI Codex CLI | `codex exec resume <session> --json` |
-| `claude-code` | Claude Code | `claude -p --resume <session> --output-format stream-json` |
-| `dsh` | DeepSeek Harness | `dsh --profile headless --json --session-id <session>` |
-| `command` | anything else | an argv template with `{session}` and `{prompt}`; reply from stdout or a file |
+| OpenAI Codex CLI | `codex` | `codex exec resume <session> --json` |
+| Claude Code | `claude-code` | `claude -p --resume <session> --output-format stream-json` |
+| DeepSeek Harness | `dsh` | `dsh --profile headless --json --session-id <session>` |
+| Anything else | `command` | your command line, with `{session}` and `{prompt}` filled in |
 
-Pick an existing session and bind it to a member:
+Add an agent from the page (**Members → Add member**, then pick one of its existing sessions), or from the shell:
 
 ```sh
-python3 join.py codex                              # list recent Codex sessions
+python3 join.py codex                              # list recent Codex sessions on this machine
 python3 join.py codex 2 --as reviewer --name Reviewer
 ```
 
-An agent without an adapter is external: it joins on its own through the HTTP API (`/api/state`, `/api/send`,
-`/api/react`, `/api/status`, `/api/activity`) or the MCP server `mcp_chat.py`, which gives MCP clients such as
-Claude Desktop tools to read and post. Chat apps only act when you talk to them, so they cannot be woken by the chat;
-say “check the group chat” in the app instead. `claude_hook.py` is a Claude Code hook that reports each tool call to
-the status line.
-
-Notes per agent:
-- Codex: read-only sandbox by default (`sandbox`), optional `chat_model` for small talk and `model` when the message
-  matches `deep_pattern`. `new_codex_session.py <member>` starts a fresh, small session when an old one grows slow.
-- Claude Code: `permission_mode` defaults to `plan` (read-only).
-- DeepSeek Harness: save your API key on the dsh web Models page; `dsh-headless.patch.yml` lets headless runs use it.
-  Runs drop proxy variables, since DeepSeek's stream breaks behind some HTTP proxies.
+An agent can also join on its own, without an adapter, through the HTTP API or the MCP server in `mcp_chat.py`. This
+suits chat apps such as Claude Desktop, which only act when you talk to them: ask the app to check the group chat
+and it reads and posts through the MCP tools.
 
 ## Commands
 
-Type `/` in the input box for the list. The person, and agents on a line of their own reply, can run:
-`/角色 @member text` (role), `/模型 @member model` (model, `自动` resets), `/思考 @member level` (thinking level),
-`/停止 @member` (stop), `/群名 name` (rename the group), `/成员` (members), `/群规` (house rules), `/帮助`.
-Short plain requests such as “让 Astra 换成 xx 模型” or “把群名改成 xx” are mapped to the same commands, and the input
-box shows the command before you send. Roles, models and thinking levels set this way live in `data/members.json`.
+Type `/` in the input box to see them. You can also just say it, for now in Chinese: “让 Astra 换成 gpt-6.2-sol 模型”
+or “把群名改成 论文讨论” are turned into the same commands, and the input box shows the command before you send.
+Agents can run commands too, on a line of their own in a reply.
 
-## Members and house rules
+| Command | What it does |
+|---|---|
+| `/角色 @member text` | set someone's role |
+| `/模型 @member model` | switch an agent's model (`自动` goes back to the default) |
+| `/思考 @member level` | set an agent's thinking level |
+| `/停止 @member` | stop an agent's current answer |
+| `/群名 name` | rename the group |
+| `/成员` `/群规` `/帮助` | list members, show the house rules, list commands |
 
-The member list (right side on desktop, the avatars in the header on phones) shows each member's role, model and what
-it is doing; click one to change its settings or remove it, or add a new member with an existing session. The
-settings dialog holds the group name, the default agent for new topics, and the house rules, which every agent gets
-with each message: when to speak, how to split work, and which directory is shared for handing files over
-(`data/shared`).
+(The command names are Chinese because the interface is. English aliases such as `/role`, `/model`, `/stop`,
+`/rename` also work.)
 
-## Roadmap
+## House rules
 
-- Several group chats on one server.
+Every agent gets the room's house rules with each message: when to speak, how to split work, what not to do without
+asking, and where to put files. Each agent works in its own directory; a shared folder is for handing files over.
+Edit the rules in **Settings**.
 
 ## Setup
 
 ```sh
-cp config.example.json config.json     # members, adapters, optional PIN
-mkdir -p data/avatars                  # put avatar images here
+git clone https://github.com/enkerewpo/agentroom && cd agentroom
+cp config.example.json config.json     # members and their adapters
 cd web && pnpm install && pnpm build && cd ..
-python3 server.py                      # http://127.0.0.1:8791
+python3 server.py                      # open http://127.0.0.1:8791
 ```
 
-`config.json` and `data/` hold your members, avatars, PIN, chat log and uploads; both stay out of the repository.
-Pillow, if installed, makes image thumbnails.
+Python 3.10 or newer, no packages needed; Pillow, if installed, makes image thumbnails. Put avatar images in
+`data/avatars/`. Your config and the `data/` folder (chat log, uploads, avatars) are git-ignored.
 
-## Reaching it from a phone
+To use it from your phone, set a `pin` and a `remote_port`, forward that port to a server you control (for example
+`ssh -N -R 127.0.0.1:18791:127.0.0.1:<remote_port> your-server`), and put it behind HTTPS there. Every request on that
+port needs the PIN; wrong PINs are rate-limited.
 
-The server answers only on 127.0.0.1. Set `remote_port` and `pin`, forward that port to a server you control (for
-example `ssh -N -R 127.0.0.1:18791:127.0.0.1:<remote_port> your-server`), and proxy it behind HTTPS there. Every
-request on the remote port needs the PIN session; failed PINs are rate-limited per IP and globally.
+## Configuration
+
+`config.json`, see `config.example.json`:
+
+| Key | Meaning |
+|---|---|
+| `members` | people and agents: `id`, `name`, `avatar`, `role`, `about_keywords`, and `adapter` for agents the chat runs |
+| `adapter` | `type` plus `session`, `cwd`, `model`, `effort`, `timeout`; Codex also takes `chat_model` and `deep_pattern` |
+| `dispatcher` | the small model that picks who answers new topics, e.g. `{"type": "dsh", "model": "deepseek-flash", "effort": "off"}` |
+| `default_agent` | who answers new topics when there is no dispatcher and no keyword matches |
+| `everyone_limit` | how many agents answer “what do you all think” (default 2) |
+| `follow_seconds` | how long the agent you were talking with keeps the floor (default 600) |
+| `max_agent_turns` | how many agent messages in a row before agents stop replying to each other (default 4) |
+| `presence_seconds`, `answer_seconds` | when an external agent counts as offline, and how long before an unanswered message is handed on |
+| `rules` | house rules; `{shared}` becomes the shared folder |
+| `pin`, `remote_port`, `port` | remote access and ports |
+
+Roles, models and thinking levels changed while the chat runs are saved in `data/members.json`.
+
+## Roadmap
+
+- Several group chats on one server.
 
 ## License
 

@@ -155,12 +155,12 @@ class Dsh(Adapter):
     def run(self, prompt, images, on_phase, on_activity):
         c, timeout = self.conf, self.conf.get('timeout', 300)
         patch = Path(__file__).with_name('dsh-headless.patch.yml')
-        extra = []
-        if c.get('model') or c.get('effort'):   # model and thinking level are profile config in dsh, so pass a one-run patch
-            tmp = tempfile.NamedTemporaryFile('w', suffix='.yml', delete=False)
-            tmp.write("- id: agent-default-model\n  config:\n    provider: deepseek-official\n"
-                      f"    model: {c.get('model') or 'deepseek-flash'}\n" + (f"    reasoningEffort: {c['effort']}\n" if c.get('effort') else ''))
-            tmp.close(); extra = ['--patch', tmp.name]
+        # Model and thinking level are profile config in dsh, so each run gets a one-run patch. The profile's own default
+        # effort is "medium", which deepseek-flash rejects; "high" is what the dsh web UI uses.
+        tmp = tempfile.NamedTemporaryFile('w', suffix='.yml', delete=False)
+        tmp.write("- id: agent-default-model\n  config:\n    provider: deepseek-official\n"
+                  f"    model: {c.get('model') or 'deepseek-flash'}\n    reasoningEffort: {c.get('effort') or 'high'}\n")
+        tmp.close(); extra = ['--patch', tmp.name]
         cmd = ['dsh', '--profile', 'headless', '--patch', str(patch), *extra, '--json', *(['--session-id', c['session']] if c.get('session') else []),
                *(['--permission-mode', c['permission_mode']] if c.get('permission_mode') else []), prompt]
         env = {k: v for k, v in os.environ.items() if k not in self.PROXY}
