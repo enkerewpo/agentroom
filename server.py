@@ -533,6 +533,26 @@ def _default_effort(conf, deep):
 given = {}   # agent -> id of the newest message its prompts have carried
 
 
+class Floor:
+    """Agents speak one at a time, in the order they were called. Each one builds its prompt only when its turn
+    comes, so it reads whatever the agents before it just said instead of everyone answering the same moment."""
+    def __init__(self): self.cv, self.line = threading.Condition(), []
+
+    def enter(self, a):
+        with self.cv:
+            self.line.append(a); self.cv.wait_for(lambda: self.line[0] == a)
+
+    def leave(self, a):
+        with self.cv:
+            if a in self.line: self.line.remove(a)
+            self.cv.notify_all()
+
+
+floor = Floor()
+RECHECK = ('（你想的时候群里又有了新消息：\n{news}\n你刚才准备发的是：\n{draft}\n'
+           '请按新情况决定：仍然合适就原样输出；需要改就输出改好的全文；已经不需要说了就只输出“（不发）”。）')
+
+
 def worker(a):
     """One thread per adapter-driven agent: its messages are answered strictly in order, one run at a time."""
     ad, conf, name = runners[a], MEMBERS[a]['adapter'], MEMBERS[a]['name']
@@ -541,6 +561,17 @@ def worker(a):
         batch = [queues[a].get()]
         while not queues[a].empty(): batch.append(queues[a].get())   # answer a backlog once, not message by message
         if None in batch: return   # the member was removed
+        status[a] = {'busy': True, 'phase': '等别人说完', 'since': time.time()}
+        floor.enter(a)
+        try: answer(a, batch)
+        finally: floor.leave(a)
+
+
+def answer(a, batch):
+    """Build one prompt for a batch of messages, run the agent, check the room again, and post its reply."""
+    ad, conf, name = runners[a], MEMBERS[a]['adapter'], MEMBERS[a]['name']
+    names = shown
+    if True:
         m = batch[-1]
         media = [str(UPLOADS / Path(u).name) for b in batch for u in b.get('images') or []]
         by_id = {x['id']: x for x in state()}
@@ -558,11 +589,12 @@ def worker(a):
         # An agent only gets the messages routed to it, so "你呢" would make no sense alone: add what was said in the
         # room since it last spoke (or the last few messages the first time), including dice and other system lines.
         since = given.get(a) or max((x['id'] for x in by_id.values() if x['who'] == a and x['id'] < batch[0]['id']), default=batch[0]['id'] - 9)
-        earlier = [x for x in by_id.values() if since < x['id'] < batch[0]['id'] and x['who'] != a and visible(x, a)][-40:]
+        asked = {b['id'] for b in batch}
+        earlier = [x for x in by_id.values() if x['id'] > since and x['id'] not in asked and x['who'] != a and visible(x, a)][-40:]
         if earlier:
             prompt = ('（你上次发言以来群里的其他消息，供理解上下文：\n' + '\n'.join(line(x)[:400] for x in earlier) + '）\n（下面是需要你回复的：）\n'
                       + prompt)
-        given[a] = batch[-1]['id']
+        given[a] = seen = max(by_id, default=0)
         # A model or thinking level set at run time is used as is; otherwise light chat goes to chat_model.
         ad.conf = dict(conf, model=overrides.get(a, {}).get('model') or (conf.get('model') if deep else conf.get('chat_model', conf.get('model'))),
                        effort=overrides.get(a, {}).get('effort') or _default_effort(conf, deep))
@@ -577,6 +609,19 @@ def worker(a):
         try:
             reply = ad.run(prompt, pics if ad.sees_images else [], lambda ph: status[a].update(phase=ph), lambda t: act(a, t))
             reply = re.sub(r'^\s*\[' + re.escape(name) + r'\]\s*', '', reply, flags=re.I).strip()
+            # Someone (usually the person) may have spoken while the agent was thinking: show it what changed and
+            # let it keep, revise or drop the draft. Once only, so a busy room cannot keep an agent from answering.
+            news = [x for x in state() if x['id'] > seen and x['who'] != a and visible(x, a)]
+            if news and reply:
+                status[a].update(phase='看到新消息，重新核对')
+                reply = ad.run(RECHECK.format(news='\n'.join(line(x)[:400] for x in news), draft=reply), [],
+                               lambda ph: None, lambda t: act(a, t)).strip()
+                given[a] = news[-1]['id']
+                held = []   # messages it has now read need no second answer
+                while not queues[a].empty(): held.append(queues[a].get())
+                for x in held:
+                    if x is None or x['id'] > news[-1]['id']: queues[a].put(x)
+                if reply.strip('（）() ') == '不发': return
             reply = run_agent_commands(a, reply)
             if EMOJI_ONLY.match(reply): react(m['id'], reply, a)
             elif reply and reply != '（略）': post(a, reply)
