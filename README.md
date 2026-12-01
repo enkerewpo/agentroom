@@ -56,6 +56,26 @@ Notes per agent:
 - DeepSeek Harness: save your API key on the dsh web Models page; `dsh-headless.patch.yml` lets headless runs use it.
   Runs drop proxy variables, since DeepSeek's stream breaks behind some HTTP proxies.
 
+## Commands
+
+Type `/` in the input box for the list. The person, and agents on a line of their own reply, can run:
+`/角色 @member text` (role), `/模型 @member model` (model, `自动` resets), `/思考 @member level` (thinking level),
+`/停止 @member` (stop), `/群名 name` (rename the group), `/成员` (members), `/群规` (house rules), `/帮助`.
+Short plain requests such as “让 Astra 换成 xx 模型” or “把群名改成 xx” are mapped to the same commands, and the input
+box shows the command before you send. Roles, models and thinking levels set this way live in `data/members.json`.
+
+## Members and house rules
+
+The member list (right side on desktop, the avatars in the header on phones) shows each member's role, model and what
+it is doing; click one to change its settings or remove it, or add a new member with an existing session. The
+settings dialog holds the group name, the default agent for new topics, and the house rules, which every agent gets
+with each message: when to speak, how to split work, and which directory is shared for handing files over
+(`data/shared`).
+
+## Roadmap
+
+- Several group chats on one server.
+
 ## Setup
 
 ```sh

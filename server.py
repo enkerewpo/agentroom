@@ -27,12 +27,13 @@ LOG = DATA / 'chat.jsonl'
 UPLOADS = DATA / 'uploads'; UPLOADS.mkdir(exist_ok=True)
 AVATARS = DATA / 'avatars'
 DIST = HERE / 'web' / 'dist'
-CONF = json.loads(Path(os.environ.get('CHAT_CONFIG', HERE / 'config.json')).read_text())
+CONF_PATH = Path(os.environ.get('CHAT_CONFIG', HERE / 'config.json'))
+CONF = json.loads(CONF_PATH.read_text())
 MEMBERS = {m['id']: m for m in CONF['members']}
 for m in MEMBERS.values():   # older configs named the Codex settings "codex"
-    if m.get('codex') and not m.get('adapter'): m['adapter'] = dict(m['codex'], type='codex')
+    if m.get('codex') and not m.get('adapter'): m['adapter'] = dict(m.pop('codex'), type='codex')
 HUMAN = next(k for k, m in MEMBERS.items() if m.get('human'))
-AGENTS = tuple(k for k, m in MEMBERS.items() if not m.get('human'))
+AGENTS = [k for k, m in MEMBERS.items() if not m.get('human')]   # changes when members are added or removed
 SYSTEM = 'system'
 RECEIVED = '已收到消息'   # status of an external agent between a message routed to it and its answer
 MEDIA = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
@@ -64,6 +65,67 @@ queues = {a: queue.Queue() for a in AGENTS if MEMBERS[a].get('adapter')}
 runners = {a: adapters.make(MEMBERS[a]['adapter']) for a in queues}
 EMOJI_ONLY = re.compile(r'^[\U0001F300-\U0001FAFF☀-➿️‍]{1,8}$')
 LOCAL_MEDIA = re.compile(r'!\[[^\]]*\]\(((?:/|~/)[^)\s]+)\)')
+# Role, model and thinking level changed at run time (by the person, or an agent for its own role) are kept apart
+# from config.json, in data/members.json, and win over the config values.
+SHARED = DATA / 'shared'; SHARED.mkdir(exist_ok=True)   # the one directory all members may write, for handing files over
+# House rules every agent gets with each message; editable in the settings dialog ("rules" in config.json).
+RULES = """1. 只在被叫到时回复；先给结论，简短，不确定就说不确定，不编造事实和数据。
+2. 按各自角色分工；别人正在做的事不要重复做；需要别人帮忙时 @ 对方，并说清要什么、给什么材料。
+3. 文件：各自在自己的工作目录里工作；共享目录 {shared} 用来交换文件，产出放在这里，并在群里给出完整路径；不改、不删别人工作目录里的文件；附图或视频用 ![说明](绝对路径)。
+4. 不泄露密钥、口令和私人信息；不对外发消息、不推送代码、不花钱，除非用户在群里明确要求。
+5. 改别人的角色、模型、思考强度前，在群里说明理由；用户的决定优先。"""
+OVERRIDES_FILE = DATA / 'members.json'
+overrides = json.loads(OVERRIDES_FILE.read_text()) if OVERRIDES_FILE.exists() else {}
+
+
+def setting(a, key):
+    """Current value of role / model / effort for member a: run-time override, else config."""
+    o = overrides.get(a, {})
+    if key in o: return o[key]
+    return MEMBERS[a].get('role') if key == 'role' else (MEMBERS[a].get('adapter') or {}).get(key)
+
+
+def save_conf():
+    CONF['members'] = list(MEMBERS.values())
+    CONF_PATH.write_text(json.dumps(CONF, ensure_ascii=False, indent=1))
+
+
+def add_member(spec):
+    """Add an agent while the chat runs; it is saved to config.json and starts answering right away."""
+    mid = re.sub(r'\W+', '-', spec.get('id') or spec['name']).strip('-').lower() or uuid.uuid4().hex[:6]
+    if mid in MEMBERS: raise ValueError(f'已有成员 {mid}')
+    m = {'id': mid, 'name': spec['name'].strip()}
+    for k in ('avatar', 'role', 'about_keywords'):
+        if spec.get(k): m[k] = spec[k]
+    if spec.get('adapter', {}).get('type'): m['adapter'] = spec['adapter']
+    if m.get('adapter'): adapters.make(m['adapter'])   # fail early on an unknown type
+    with lock:
+        MEMBERS[mid] = m; AGENTS.append(mid)
+        status[mid] = {'busy': False, 'phase': '', 'since': 0}; activity[mid] = deque(maxlen=8)
+        if m.get('adapter'):
+            queues[mid] = queue.Queue(); runners[mid] = adapters.make(m['adapter'])
+            threading.Thread(target=worker, args=(mid,), daemon=True).start()
+        save_conf()
+    return m
+
+
+def remove_member(mid):
+    """Remove an agent; its past messages keep its name and avatar (kept under former_members)."""
+    with lock:
+        m = MEMBERS.pop(mid); AGENTS.remove(mid)
+        if mid in runners:
+            runners.pop(mid).cancel(); queues.pop(mid).put(None)
+        status.pop(mid, None); activity.pop(mid, None)
+        CONF.setdefault('former_members', []).append({k: m[k] for k in ('id', 'name', 'avatar') if k in m})
+        save_conf()
+    return m
+
+
+def set_setting(a, key, value):
+    overrides.setdefault(a, {})
+    if value in (None, '', '自动', 'auto'): overrides[a].pop(key, None)
+    else: overrides[a][key] = value
+    OVERRIDES_FILE.write_text(json.dumps(overrides, ensure_ascii=False, indent=1))
 
 
 def act(who, text):
@@ -149,6 +211,7 @@ def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
         return [by_id[reply_to]['who']], '回复'
     if who != HUMAN: return [], ''   # agents answer each other only when addressed
     if ACK.match(text.strip()): return [], '不需要回复'
+    if not AGENTS: return [], ''
     if EVERYONE.search(text): return list(AGENTS[:CONF.get('everyone_limit', 2)]), '问大家'
     for m in reversed(msgs[-8:]):   # the agent the person was just talking with keeps the floor for a while
         if time.time() - m.get('at', 0) > CONF.get('follow_seconds', 600): break
@@ -156,7 +219,7 @@ def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
     words = re.findall(r'\w+', text.lower())
     score = {a: sum(w in text.lower() for w in MEMBERS[a].get('about_keywords', [])) for a in AGENTS}
     best = max(AGENTS, key=lambda a: score[a])
-    if score[best] == 0: best = CONF.get('default_agent', AGENTS[0]) if words else None
+    if score[best] == 0: best = (CONF.get('default_agent') if CONF.get('default_agent') in AGENTS else AGENTS[0]) if words else None
     return ([best], '按擅长挑选') if best else ([], '')
 
 
@@ -169,6 +232,85 @@ def agent_turns(msgs):
     return n
 
 
+COMMANDS = [   # name, aliases, usage, what it does; listed for the composer's "/" menu
+    ('角色', ['role'], '/角色 @成员 描述', '设置成员的角色，"自动"清除'),
+    ('模型', ['model'], '/模型 @成员 模型名', '指定成员用的模型，"自动"恢复默认'),
+    ('思考', ['effort', 'thinking'], '/思考 @成员 档位', '指定思考强度，"自动"恢复默认'),
+    ('停止', ['stop'], '/停止 @成员', '停下成员正在进行的回复'),
+    ('成员', ['who', 'members'], '/成员', '列出成员、角色、模型和思考强度'),
+    ('群规', ['rules'], '/群规', '显示群里的聊天和协作规则'),
+    ('群名', ['rename', 'title'], '/群名 新名字', '修改群名'),
+    ('帮助', ['help'], '/帮助', '列出所有命令'),
+]
+
+
+def member_line(k):
+    m, ad = MEMBERS[k], runners.get(k)
+    bits = [setting(k, 'role') or '未设角色']
+    if ad: bits += [f"模型 {setting(k, 'model') or '默认'}", f"思考 {setting(k, 'effort') or '默认'}"]
+    return f"{m['name']}：" + '，'.join(bits)
+
+
+def command(text):
+    """Run a /command from the person; returns the reply posted as a system line, or None if text is not one."""
+    m = re.match(r'^/(\S+)\s*(.*)$', text.strip(), re.S)
+    if not m: return None
+    name = next((c for c, al, *_ in COMMANDS if m.group(1) in (c, *al)), None)
+    if not name: return f'没有这个命令：/{m.group(1)}，发 /帮助 看全部命令'
+    rest = m.group(2).strip()
+    who = mentions(rest)
+    target = next((k for k in who if k in MEMBERS), None)
+    value = re.sub(r'@\S+', '', rest).strip()
+    if name == '帮助': return '\n'.join(f'`{u}`：{d}' for _, _, u, d in COMMANDS)
+    if name == '成员': return '\n'.join('- ' + member_line(k) for k in MEMBERS)
+    if name == '群规': return CONF.get('rules', RULES).format(shared=SHARED)
+    if name == '群名':
+        if not rest: return f"现在的群名是“{CONF.get('title', '群聊')}”，改名用 /群名 新名字"
+        CONF['title'] = rest[:40]; save_conf(); return f"群名改为“{CONF['title']}”"
+    if not target: return f'要指定成员，例如 {next(u for c, _, u, _ in COMMANDS if c == name)}'
+    if name == '停止':
+        if target not in runners: return f'{MEMBERS[target]["name"]} 不是由这里驱动的，停不了'
+        while not queues[target].empty(): queues[target].get()
+        runners[target].cancel(); return f'已停止 {MEMBERS[target]["name"]}'
+    key = {'角色': 'role', '模型': 'model', '思考': 'effort'}[name]
+    if key != 'role':
+        ad = runners.get(target)
+        if not ad: return f'{MEMBERS[target]["name"]} 不是由这里驱动的，模型和思考强度要在它那边设置'
+        if key == 'effort' and value not in ('', '自动', 'auto') and ad.efforts and value not in ad.efforts:
+            return f'{MEMBERS[target]["name"]} 支持的思考强度：' + '、'.join(ad.efforts)
+    set_setting(target, key, value)
+    return member_line(target)
+
+
+EFFORT_WORDS = {'低': 'low', '中': 'medium', '中等': 'medium', '高': 'high', '更高': 'xhigh', '最高': 'max', '关': 'off', '关闭': 'off', '默认': '自动'}
+
+
+def nl_command(text):
+    """Map a plain request such as “让 Astra 换成 xx 模型” to the /command it means, or None. Only short, clearly
+    phrased requests match, so ordinary chat that happens to mention a model is not taken as an order."""
+    t = text.strip()
+    if len(t) > 60 or '\n' in t: return None
+    g = re.match(r'^(?:把|将)?\s*群名\s*(?:改成|改为|换成|设为|叫)\s*[“"]?(.+?)[”"]?\s*$', t)
+    if g: return f'/群名 {g.group(1)}'
+    names = '|'.join(sorted({re.escape(x) for k, m in MEMBERS.items() for x in (k, m['name'])}, key=len, reverse=True))
+    N = rf'@?(?P<who>{names})'
+    pats = [
+        ('思考', rf'^(?:请|让|把|给|帮)?\s*{N}\s*的?\s*(?:思考|推理|thinking)\s*(?:强度|档位|等级|level)?\s*(?:调|改|设|换|切)?\s*(?:成|到|为)?\s*(?P<v>[\w.-]+)\s*$'),
+        ('模型', rf'^(?:请|让|把|给|帮)?\s*{N}\s*(?:的模型)?\s*(?:换|改|切换|切|改用|换用|用|使用)\s*(?:成|到|为)?\s*(?P<v>[\w.:-]+)\s*(?:模型)?\s*$'),
+        ('角色', rf'^(?:请|让|把|给)?\s*{N}\s*的?\s*角色\s*(?:是|改为|改成|设为|设成|换成|定为)\s*(?P<v>.+)$'),
+        ('停止', rf'^(?:请|让|叫)?\s*{N}\s*(?:先)?\s*(?:停下|停止|停一下|别做了|别跑了)\s*$'),
+    ]
+    for cmd, pat in pats:
+        m = re.match(pat, t, re.I)
+        if not m: continue
+        k = next(k for k, mm in MEMBERS.items() if m.group('who').lower() in (k.lower(), mm['name'].lower()))
+        v = (m.groupdict().get('v') or '').strip()
+        if cmd == '思考': v = EFFORT_WORDS.get(v, v.lower())
+        if cmd == '模型' and v in ('默认', '自动'): v = '自动'
+        return f"/{cmd} @{MEMBERS[k]['name']} {v}".strip()
+    return None
+
+
 def post(who, text, images=(), reply_to=None, to=None):
     images = list(images)
     if who in AGENTS:
@@ -178,7 +320,7 @@ def post(who, text, images=(), reply_to=None, to=None):
         m = {'type': 'msg', 'id': len(msgs) + 1, 'who': who, 'text': text.strip(), 'ts': time.strftime('%H:%M'),
              'day': time.strftime('%Y-%m-%d'), 'at': time.time(), 'mentions': mentions(text), 'images': images}
         if reply_to: m['reply_to'] = int(reply_to)
-        targets, why = route(who, text, m['mentions'], m.get('reply_to'), to, msgs)
+        targets, why = ([], '') if who == SYSTEM else route(who, text, m['mentions'], m.get('reply_to'), to, msgs)   # system lines never wake anyone
         if who in AGENTS and agent_turns(msgs) + 1 >= CONF.get('max_agent_turns', 4): targets, why = [], '对话轮数到上限'
         if targets: m['routed'] = {'to': targets, 'why': why}
         append(m)
@@ -197,6 +339,24 @@ INSTRUCTIONS = ('（以 {name} 身份简短回复，只读不改文件。需要�
                 '你的最终回复会自动发到群里。）')
 
 
+ROLE_HINT = ('（群里有命令可用：/角色 @成员 描述、/模型 @成员 模型名、/思考 @成员 档位、/停止 @成员、/群名 新名字。'
+             '需要时在回复末尾单独一行写命令，它会被执行而不显示在你的回复里；不写 @成员 时作用于你自己。）')
+
+
+def run_agent_commands(a, reply):
+    """Execute /command lines an agent put in its reply (on itself when no member is named) and drop them from it."""
+    kept = []
+    for line in reply.split('\n'):
+        cmd = line.strip()
+        if re.match(r'^/(群名|rename|title)\b', cmd):
+            post(SYSTEM, f"{MEMBERS[a]['name']} 执行 `{cmd}`：\n" + (command(cmd) or ''))
+        elif re.match(r'^/(角色|role|模型|model|思考|effort|thinking|停止|stop)\b', cmd):
+            if not mentions(cmd): cmd = re.sub(r'^(/\S+)', lambda m: f"{m.group(1)} @{MEMBERS[a]['name']}", cmd)
+            post(SYSTEM, f"{MEMBERS[a]['name']} 执行 `{cmd}`：\n" + (command(cmd) or ''))
+        else: kept.append(line)
+    return '\n'.join(kept).strip()
+
+
 def worker(a):
     """One thread per adapter-driven agent: its messages are answered strictly in order, one run at a time."""
     ad, conf, name = runners[a], MEMBERS[a]['adapter'], MEMBERS[a]['name']
@@ -204,6 +364,7 @@ def worker(a):
     while True:
         batch = [queues[a].get()]
         while not queues[a].empty(): batch.append(queues[a].get())   # answer a backlog once, not message by message
+        if None in batch: return   # the member was removed
         m = batch[-1]
         media = [str(UPLOADS / Path(u).name) for b in batch for u in b.get('images') or []]
         by_id = {x['id']: x for x in state()}
@@ -211,11 +372,16 @@ def worker(a):
             r = by_id.get(b.get('reply_to'))
             quote = f"（回复第 {r['id']} 条 {names(r['who'])}：{r['text'][:60]}）" if r else ''
             return f"[群聊第 {b['id']} 条, {names(b['who'])}]{quote} {b['text']}"
-        prompt = '\n'.join(map(line, batch)) + '\n\n' + conf.get('instructions', INSTRUCTIONS).format(name=name)
+        roster = '；'.join(f"{names(k)}{'（' + setting(k, 'role') + '）' if setting(k, 'role') else ''}" for k in MEMBERS)
+        mine = f'你在群里的角色：{setting(a, "role")}。' if setting(a, 'role') else ''
+        rules = CONF.get('rules', RULES).format(shared=SHARED)
+        prompt = (f'（群成员：{roster}。{mine}）\n（群规：\n{rules}）\n' + '\n'.join(map(line, batch)) + '\n\n'
+                  + conf.get('instructions', INSTRUCTIONS).format(name=name) + ROLE_HINT)
         # Light chat goes to a faster model; anything matching deep_pattern (or long) gets the main one.
         deep = len(prompt) > 400 or (conf.get('deep_pattern') and re.search(conf['deep_pattern'], prompt))
-        ad.conf = dict(conf, model=conf.get('model') if deep else conf.get('chat_model', conf.get('model')),
-                       effort=conf.get('deep_effort', 'medium') if deep else conf.get('effort', 'low'))
+        # A model or thinking level set at run time is used as is; otherwise light chat goes to chat_model.
+        ad.conf = dict(conf, model=overrides.get(a, {}).get('model') or (conf.get('model') if deep else conf.get('chat_model', conf.get('model'))),
+                       effort=overrides.get(a, {}).get('effort') or (conf.get('deep_effort', 'medium') if deep else conf.get('effort', 'low')))
         pics = [p for p in media if MEDIA.get(Path(p).suffix, '').startswith('image/')]
         if pics and not ad.sees_images: prompt += '\n（附图在本机：' + '，'.join(pics) + '，需要时打开查看。）'
         elif pics: prompt += f'\n（这条消息附了 {len(pics)} 张图片，已随消息发给你。）'
@@ -225,6 +391,7 @@ def worker(a):
         try:
             reply = ad.run(prompt, pics if ad.sees_images else [], lambda ph: status[a].update(phase=ph), lambda t: act(a, t))
             reply = re.sub(r'^\s*\[' + re.escape(name) + r'\]\s*', '', reply, flags=re.I).strip()
+            reply = run_agent_commands(a, reply)
             if EMOJI_ONLY.match(reply): react(m['id'], reply, a)
             elif reply and reply != '（略）': post(a, reply)
             elif not reply: post(SYSTEM, f'{name} 这次没有给出回复')
@@ -295,14 +462,28 @@ class H(BaseHTTPRequestHandler):
                 if status[a]['busy'] and status[a]['phase'] == RECEIVED and time.time() - status[a]['since'] > 120:
                     status[a] = {'busy': False, 'phase': '', 'since': time.time()}
             members = [{'id': k, 'name': m['name'], 'human': bool(m.get('human')), 'driven': k in queues,
-                        'adapter': (m.get('adapter') or {}).get('type'),
+                        'adapter': (m.get('adapter') or {}).get('type'), 'role': setting(k, 'role'),
+                        'model': setting(k, 'model') if k in runners else None, 'effort': setting(k, 'effort') if k in runners else None,
+                        'models': runners[k].models_hint() if k in runners else [], 'efforts': runners[k].efforts if k in runners else [],
+                        'session': (m.get('adapter') or {}).get('session'), 'keywords': m.get('about_keywords', []),
                         'avatar': 'avatars/' + m['avatar'] if m.get('avatar') else None} for k, m in MEMBERS.items()]
-            return self.send(200, {'title': CONF.get('title', '群聊'), 'members': members, 'messages': state(), 'status': status,
+            members += [{'id': f['id'], 'name': f['name'], 'former': True, 'human': False, 'driven': False,
+                         'avatar': 'avatars/' + f['avatar'] if f.get('avatar') else None} for f in CONF.get('former_members', []) if f['id'] not in MEMBERS]
+            return self.send(200, {'title': CONF.get('title', '群聊'), 'default_agent': CONF.get('default_agent'),
+                                   'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED),
+                                   'adapter_types': sorted(adapters.ADAPTERS), 'members': members, 'commands': [{'name': c, 'usage': u, 'about': d} for c, _, u, d in COMMANDS], 'messages': state(), 'status': status,
                                    'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time()})
+        if path == '/api/sessions':   # an adapter's sessions on this machine, for the add-member dialog
+            from urllib.parse import parse_qs, urlparse
+            t = parse_qs(urlparse(self.path).query).get('type', [''])[0]
+            if t not in adapters.ADAPTERS: return self.send(400, {'error': 'type'})
+            return self.send(200, adapters.make({'type': t}).sessions()[:20])
         if path == '/api/route':   # who would be asked if the person sent this now; the composer shows it
             from urllib.parse import parse_qs, urlparse
             q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
             text = q.get('text', '')
+            cmd = text.strip() if text.strip().startswith('/') else nl_command(text)
+            if cmd: return self.send(200, {'to': [], 'why': '', 'command': cmd})
             targets, why = route(HUMAN, text, mentions(text), int(q['reply_to']) if q.get('reply_to') else None)
             return self.send(200, {'to': targets, 'why': why})
         if path.startswith(('/uploads/', '/avatars/')):
@@ -331,6 +512,32 @@ class H(BaseHTTPRequestHandler):
         who = d.get('who', HUMAN)
         if not self.local() and who != HUMAN: return self.send(403, {'error': 'remote clients post as the human member only'})
         if who not in MEMBERS: return self.send(400, {'error': 'who'})
+        if self.path == '/api/send' and who == HUMAN and d.get('text', '').strip():
+            cmd = d['text'].strip() if d['text'].strip().startswith('/') else nl_command(d['text'])
+            out = command(cmd) if cmd else None
+            if out is not None:
+                m = post(who, d['text'], to=[]); post(SYSTEM, (f'执行 `{cmd}`：\n' if cmd != d['text'].strip() else '') + out)
+                return self.send(200, m)
+        if self.path == '/api/members/add' and who == HUMAN:
+            try:
+                spec = dict(d.get('member') or {})
+                if spec.get('avatar_upload') and re.fullmatch(r'uploads/[0-9a-f]{12}\.\w+', spec['avatar_upload']):
+                    src = UPLOADS / Path(spec['avatar_upload']).name
+                    AVATARS.mkdir(exist_ok=True); dst = AVATARS / (uuid.uuid4().hex[:8] + src.suffix)
+                    shutil.copy(src, dst); spec['avatar'] = dst.name
+                m = add_member(spec)
+            except (KeyError, ValueError, SystemExit) as e: return self.send(400, {'error': str(e)})
+            post(SYSTEM, f"{m['name']} 加入了群聊"); return self.send(200, {'id': m['id']})
+        if self.path == '/api/members/remove' and who == HUMAN and d.get('member') in AGENTS:
+            m = remove_member(d['member']); post(SYSTEM, f"{m['name']} 已被移出群聊"); return self.send(200, {})
+        if self.path == '/api/settings' and who == HUMAN:   # group-wide options
+            for k in ('title', 'default_agent', 'rules'):
+                if k in d: CONF[k] = d[k]
+            save_conf(); return self.send(200, {})
+        if self.path == '/api/member' and d.get('member') in MEMBERS:   # role, model and thinking level of any member
+            for key in ('role', 'model', 'effort'):
+                if key in d: set_setting(d['member'], key, d[key])
+            return self.send(200, {'line': member_line(d['member'])})
         if self.path == '/api/send':
             images = [u for u in d.get('images') or [] if re.fullmatch(r'uploads/[0-9a-f]{12}\.\w+', u)]
             if who in AGENTS:   # local agents may also attach files by path

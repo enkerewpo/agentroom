@@ -6,7 +6,7 @@ import rehypeHighlight from "rehype-highlight"
 import remarkMath from "remark-math"
 import rehypeKatex from "rehype-katex"
 import "katex/dist/katex.min.css"
-import { ArrowUp, ChevronDown, CornerUpLeft, LoaderCircle, Paperclip, SmilePlus, Square, X } from "lucide-react"
+import { ArrowUp, CornerUpLeft, LoaderCircle, Paperclip, Plus, Settings, SmilePlus, Square, X } from "lucide-react"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
@@ -17,12 +17,17 @@ import { Input } from "@/components/ui/input"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 
 type Msg = { id: number; who: string; text: string; ts: string; day?: string; mentions?: string[]; images?: string[]; reply_to?: number; reactions: Record<string, string[]> }
-type Member = { id: string; name: string; human: boolean; driven: boolean; avatar: string | null }
+type Member = { id: string; name: string; human: boolean; driven: boolean; avatar: string | null; former?: boolean
+  adapter?: string | null; role?: string | null; model?: string | null; effort?: string | null; models?: string[]; efforts?: string[]
+  session?: string | null; keywords?: string[] }
+type Command = { name: string; usage: string; about: string }
+type Group = { title: string; default_agent?: string; rules: string; shared_dir: string; adapter_types: string[] }
 type Status = { busy: boolean; phase: string; since: number }
 type Act = { ts: string; text: string }
 
-// Filled from /api/state before the first message renders; members do not change while the page is open.
+// Filled from /api/state on every poll; members can be added and removed while the page is open.
 let MEMBERS: Record<string, Member> = {}
+let COMMANDS: Command[] = []
 let HUMAN = ""
 const EMOJIS = ["👍", "✅", "👀", "❤️", "🤔", "🎉"]
 const name = (who: string) => MEMBERS[who]?.name ?? who
@@ -175,6 +180,11 @@ function Text({ text }: { text: string }) {
 // The composer registers itself here, so a row's reply button can set what the next message answers.
 let startReply: (m: Msg) => void = () => {}
 
+const api = (path: string, body: object) =>
+  fetch(path, { method: "POST", body: JSON.stringify({ who: HUMAN, ...body }) }).then(async (r) => {
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText); return j
+  })
+
 const react = (target: number, emoji: string) =>
   fetch("api/react", { method: "POST", body: JSON.stringify({ who: HUMAN, target, emoji }) })
 
@@ -275,7 +285,7 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
   const [error, setError] = useState("")
   const [reply, setReply] = useState<Msg | null>(null)
   const [quiet, setQuiet] = useState(false)   // "只发群里": post without asking any agent
-  const [route, setRoute] = useState<{ to: string[]; why: string }>({ to: [], why: "" })
+  const [route, setRoute] = useState<{ to: string[]; why: string; command?: string }>({ to: [], why: "" })
   const fileInput = useRef<HTMLInputElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   const uploading = pending.some((p) => !p.url)
@@ -313,9 +323,13 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
     box.current?.focus()
   }
   const matches = mention === null ? [] : agents.filter((a) => name(a).toLowerCase().startsWith(mention.toLowerCase()))
+  // Typing "/" at the start lists the chat commands; picking one fills in its name.
+  const cmdQuery = text.match(/^\/(\S*)$/)?.[1]
+  const cmds = cmdQuery === undefined ? [] : COMMANDS.filter((c) => c.name.startsWith(cmdQuery))
+  const pickCmd = (c: Command) => { setText(`/${c.name} `); box.current?.focus() }
 
   return (
-    <Popover open={matches.length > 0} onOpenChange={(o) => { if (!o) setMention(null) }}>
+    <Popover open={matches.length > 0 || cmds.length > 0} onOpenChange={(o) => { if (!o) setMention(null) }}>
       <PopoverAnchor asChild>
         <div className="rounded-2xl border bg-card shadow-[0_1px_2px_oklch(0_0_0/0.04),0_4px_16px_-8px_oklch(0_0_0/0.08)] transition-[border-color,box-shadow] focus-within:border-brand/40 focus-within:shadow-[0_0_0_3px_var(--ring)]">
           {pending.length > 0 && (
@@ -343,7 +357,7 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
           {(text.trim() || reply) && (
             <div className="flex items-center gap-2 px-3.5 pt-2 text-xs text-muted-foreground">
               <span className="truncate">
-                {quiet ? "只发到群里，不叫任何人" : route.to.length ? <>将交给 <b className="font-medium text-brand">{route.to.map(name).join("、")}</b>{route.why && ` · ${route.why}`}</> : (route.why ? `不叫任何人 · ${route.why}` : "不叫任何人")}
+                {route.command ? <>将执行 <code className="text-brand">{route.command}</code></> : quiet ? "只发到群里，不叫任何人" : route.to.length ? <>将交给 <b className="font-medium text-brand">{route.to.map(name).join("、")}</b>{route.why && ` · ${route.why}`}</> : (route.why ? `不叫任何人 · ${route.why}` : "不叫任何人")}
               </span>
               {route.to.length > 0 && (
                 <button onClick={() => setQuiet((q) => !q)} className="ml-auto shrink-0 rounded-full border px-2 py-0.5 hover:bg-accent">{quiet ? "改回自动" : "只发群里"}</button>
@@ -368,6 +382,7 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
               }}
               onKeyDown={(e) => {
                 if (matches.length && (e.key === "Tab" || e.key === "Enter")) { e.preventDefault(); pick(matches[0]); return }
+                if (cmds.length && (e.key === "Tab" || (e.key === "Enter" && cmdQuery !== cmds[0].name))) { e.preventDefault(); pickCmd(cmds[0]); return }
                 if (e.key === "Escape") { setMention(null); return }
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !("ontouchstart" in window)) { e.preventDefault(); send() }
               }}
@@ -382,22 +397,166 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
           </div>
         </div>
       </PopoverAnchor>
-      <PopoverContent align="start" side="top" className="w-52 p-1" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <PopoverContent align="start" side="top" className="w-64 p-1" onOpenAutoFocus={(e) => e.preventDefault()}>
         <Command>
           <CommandList>
-            <CommandGroup heading="提及成员">
+            {cmds.length > 0 && <CommandGroup heading="命令">
+              {cmds.map((c) => (
+                <CommandItem key={c.name} onSelect={() => pickCmd(c)} className="flex-col items-start gap-0">
+                  <span className="font-mono text-xs">{c.usage}</span><span className="text-xs text-muted-foreground">{c.about}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>}
+            {matches.length > 0 && <CommandGroup heading="提及成员">
               {matches.map((a) => (
                 <CommandItem key={a} onSelect={() => pick(a)} className="gap-2">
                   <Face id={a} className="size-5" />{name(a)}
                 </CommandItem>
               ))}
-            </CommandGroup>
+            </CommandGroup>}
           </CommandList>
         </Command>
       </PopoverContent>
     </Popover>
   )
 })
+
+const FIELD = "w-full rounded-lg border bg-card px-2.5 py-1.5 text-sm outline-none focus:border-brand/50"
+const secs = (st: Status | undefined, now: number) => Math.max(0, Math.round(now - (st?.since ?? now)))
+
+// One member in the list: avatar with a status dot, name, role, and what it is doing right now.
+function MemberItem({ id, st, act, now, onOpen }: { id: string; st?: Status; act?: Act; now: number; onOpen: () => void }) {
+  const m = MEMBERS[id]
+  const working = !!st?.busy && st.phase !== "已收到消息"
+  return (
+    <button onClick={onOpen} className="flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent">
+      <span className="relative shrink-0">
+        <Face id={id} className="size-8" />
+        <span className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${working ? "animate-pulse bg-emerald-500" : m.human ? "bg-sky-500" : "bg-muted-foreground/40"}`} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline gap-1.5"><span className="truncate text-sm font-medium">{m.name}</span>
+          {m.adapter && <span className="shrink-0 text-[10px] text-muted-foreground">{m.adapter}</span>}</span>
+        <span className="block truncate text-xs text-muted-foreground">{m.role || (m.human ? "群主" : "未设角色")}</span>
+        <span className="block truncate text-xs text-muted-foreground/80">
+          {working ? <span className="text-brand">{st!.phase || "处理中"} · {secs(st, now)} 秒{act ? ` · ${act.text}` : ""}</span>
+            : m.human ? "" : [m.model, m.effort].filter(Boolean).join(" · ") || (m.driven ? "默认模型" : "外接")}
+        </span>
+      </span>
+    </button>
+  )
+}
+
+function MemberList({ status, activity, now, onOpen, onAdd }: { status: Record<string, Status>; activity: Record<string, Act[]>; now: number; onOpen: (id: string) => void; onAdd: () => void }) {
+  const ids = Object.keys(MEMBERS).filter((k) => !MEMBERS[k].former).sort((a, b) => Number(MEMBERS[b].human) - Number(MEMBERS[a].human))
+  return (
+    <div className="flex flex-col gap-0.5">
+      <p className="px-2 pb-1 text-xs font-medium text-muted-foreground">成员 · {ids.length}</p>
+      {ids.map((id) => <MemberItem key={id} id={id} st={status[id]} act={(activity[id] ?? []).at(-1)} now={now} onOpen={() => onOpen(id)} />)}
+      <button onClick={onAdd} className="mt-1 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent"><Plus className="size-4" />添加成员</button>
+    </div>
+  )
+}
+
+// Settings of one member: role for anyone; model, thinking level, stop and remove for agents run from here.
+function MemberDialog({ id, st, acts, now, onClose }: { id: string | null; st?: Status; acts: Act[]; now: number; onClose: () => void }) {
+  const m = id ? MEMBERS[id] : undefined
+  const [role, setRole] = useState(""), [model, setModel] = useState(""), [effort, setEffort] = useState(""), [err, setErr] = useState(""), [sure, setSure] = useState(false)
+  useEffect(() => { if (m) { setRole(m.role ?? ""); setModel(m.model ?? ""); setEffort(m.effort ?? ""); setErr(""); setSure(false) } }, [id])   // eslint-disable-line
+  if (!m) return null
+  const save = () => api("api/member", { member: id, role, ...(m.driven ? { model, effort } : {}) }).then(onClose).catch((e) => setErr(String(e.message || e)))
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
+      <DialogContent className="max-w-md sm:max-w-md">
+        <DialogTitle className="flex items-center gap-2.5"><Face id={id!} className="size-9" /><span>{m.name}<span className="block text-xs font-normal text-muted-foreground">{m.human ? "群主" : m.adapter ? `${m.adapter} · ${m.session ?? ""}` : "外接成员（通过 API 或 MCP 自己接入）"}</span></span></DialogTitle>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">角色<textarea value={role} onChange={(e) => setRole(e.target.value)} rows={2} placeholder="例如：审稿人，只挑问题不改稿" className={FIELD} /></label>
+        {m.driven && <div className="grid grid-cols-2 gap-2">
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">模型<input list={`models-${id}`} value={model} onChange={(e) => setModel(e.target.value)} placeholder="自动" className={FIELD} />
+            <datalist id={`models-${id}`}>{(m.models ?? []).map((x) => <option key={x} value={x} />)}</datalist></label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">思考强度<select value={effort} onChange={(e) => setEffort(e.target.value)} className={FIELD}>
+            <option value="">自动</option>{(m.efforts ?? []).map((x) => <option key={x} value={x}>{x}</option>)}</select></label>
+        </div>}
+        {st?.busy && st.phase !== "已收到消息" && (
+          <div className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
+            <p className="mb-1 flex items-center"><span className="text-brand">{st.phase || "处理中"} · {secs(st, now)} 秒</span>
+              {m.driven && <button onClick={() => api("api/cancel", { agent: id })} className="ml-auto flex items-center gap-1 rounded-full border bg-card px-2 py-0.5"><Square className="size-3" />停止</button>}</p>
+            {acts.slice(-5).map((x, i) => <p key={i} className="truncate font-mono" title={x.text}><span className="opacity-60">{x.ts}</span> {x.text}</p>)}
+          </div>)}
+        {err && <p className="text-xs text-destructive">{err}</p>}
+        <div className="flex items-center gap-2">
+          {!m.human && <Button variant="ghost" className={sure ? "text-destructive" : "text-muted-foreground"}
+            onClick={() => (sure ? api("api/members/remove", { member: id }).then(onClose).catch((e) => setErr(String(e.message || e))) : setSure(true))}>{sure ? "确认移出" : "移出群聊"}</Button>}
+          <Button onClick={save} className="ml-auto bg-brand text-brand-foreground hover:bg-brand/90">保存</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+type Session = { id: string; title: string }
+
+function AddMemberDialog({ types, onClose }: { types: string[]; onClose: () => void }) {
+  const [form, setForm] = useState({ name: "", type: types[0] ?? "", session: "", cwd: "", role: "" })
+  const [sessions, setSessions] = useState<Session[]>([]), [avatar, setAvatar] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false)
+  const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }))
+  useEffect(() => {
+    setSessions([])
+    if (form.type && form.type !== "external") fetch(`api/sessions?type=${form.type}`).then((r) => r.json()).then((x) => Array.isArray(x) && setSessions(x)).catch(() => {})
+  }, [form.type])
+  const upload = (f: File) => fetch("api/upload", { method: "POST", headers: { "Content-Type": f.type }, body: f }).then((r) => r.json()).then((j) => setAvatar(j.url)).catch(() => setErr("头像上传失败"))
+  const submit = () => {
+    if (!form.name.trim()) return setErr("要填名字")
+    if (form.type !== "external" && !form.session.trim()) return setErr("要选或填一个会话")
+    setBusy(true)
+    const adapter = form.type === "external" ? undefined : { type: form.type, session: form.session.trim(), ...(form.cwd.trim() ? { cwd: form.cwd.trim() } : {}) }
+    api("api/members/add", { member: { name: form.name, role: form.role, adapter, avatar_upload: avatar || undefined } }).then(onClose).catch((e) => { setErr(String(e.message || e)); setBusy(false) })
+  }
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
+      <DialogContent className="max-w-md sm:max-w-md">
+        <DialogTitle>添加成员</DialogTitle>
+        <div className="flex items-center gap-3">
+          <label className="relative grid size-14 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full border bg-muted text-xs text-muted-foreground">
+            {avatar ? <img src={avatar} alt="头像" className="size-full object-cover" /> : "头像"}
+            <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+          </label>
+          <label className="flex flex-1 flex-col gap-1 text-xs text-muted-foreground">名字<input value={form.name} onChange={(e) => set("name", e.target.value)} className={FIELD} /></label>
+        </div>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">接入方式<select value={form.type} onChange={(e) => set("type", e.target.value)} className={FIELD}>
+          {types.map((t) => <option key={t} value={t}>{t}</option>)}<option value="external">外接（自己通过 API 或 MCP 接入）</option></select></label>
+        {form.type !== "external" && <>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">会话{sessions.length > 0
+            ? <select value={form.session} onChange={(e) => set("session", e.target.value)} className={FIELD}><option value="">选择本机已有的会话</option>
+                {sessions.map((x) => <option key={x.id} value={x.id}>{(x.title || x.id).slice(0, 60)}</option>)}</select>
+            : <input value={form.session} onChange={(e) => set("session", e.target.value)} placeholder="会话 id" className={FIELD} />}</label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">工作目录（可选）<input value={form.cwd} onChange={(e) => set("cwd", e.target.value)} placeholder="/path/to/workdir" className={FIELD} /></label>
+        </>}
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">角色<textarea value={form.role} onChange={(e) => set("role", e.target.value)} rows={2} className={FIELD} /></label>
+        {err && <p className="text-xs text-destructive">{err}</p>}
+        <Button onClick={submit} disabled={busy} className="bg-brand text-brand-foreground hover:bg-brand/90">加入群聊</Button>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function SettingsDialog({ group, agents, onClose }: { group: Group; agents: string[]; onClose: () => void }) {
+  const [title, setTitle] = useState(group.title), [def, setDef] = useState(group.default_agent ?? ""), [rules, setRules] = useState(group.rules), [err, setErr] = useState("")
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
+      <DialogContent className="max-w-lg sm:max-w-lg">
+        <DialogTitle>群设置</DialogTitle>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">群名<input value={title} onChange={(e) => setTitle(e.target.value)} className={FIELD} /></label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">新话题默认交给<select value={def} onChange={(e) => setDef(e.target.value)} className={FIELD}>
+          {agents.map((a) => <option key={a} value={a}>{name(a)}</option>)}</select></label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">群规（每次叫到成员时都会带给它；{"{shared}"} 会换成共享目录）
+          <textarea value={rules} onChange={(e) => setRules(e.target.value)} rows={9} className={`${FIELD} font-mono text-xs leading-relaxed`} /></label>
+        <p className="text-xs text-muted-foreground">共享目录：<code className="break-all">{group.shared_dir}</code></p>
+        {err && <p className="text-xs text-destructive">{err}</p>}
+        <Button onClick={() => api("api/settings", { title, default_agent: def, rules }).then(onClose).catch((e) => setErr(String(e.message || e)))} className="bg-brand text-brand-foreground hover:bg-brand/90">保存</Button>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
 function Login({ title, onDone }: { title: string; onDone: () => void }) {
   const [pin, setPin] = useState("")
@@ -442,7 +601,11 @@ export default function App() {
   const [now, setNow] = useState(0)
   const [activity, setActivity] = useState<Record<string, Act[]>>({})
   const [needLogin, setNeedLogin] = useState(false)
-  const [open, setOpen] = useState(false)
+  const [group, setGroup] = useState<Group>({ title: "群聊", rules: "", shared_dir: "", adapter_types: [] })
+  const [editing, setEditing] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [settings, setSettings] = useState(false)
+  const [showMembers, setShowMembers] = useState(false)   // phones: the member list opens as a dialog
   const vp = useVisibleViewport()
   const list = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -459,8 +622,12 @@ export default function App() {
       if (!r) return
       MEMBERS = Object.fromEntries(r.members.map((m: Member) => [m.id, m]))
       HUMAN = r.members.find((m: Member) => m.human)?.id ?? ""
+      COMMANDS = r.commands ?? []
       setTitle(r.title); document.title = r.title
-      setAgents((a) => (a.length ? a : r.members.filter((m: Member) => !m.human).map((m: Member) => m.id)))
+      setGroup((g) => (g.title === r.title && g.rules === r.rules && g.default_agent === r.default_agent ? g
+        : { title: r.title, default_agent: r.default_agent, rules: r.rules, shared_dir: r.shared_dir, adapter_types: r.adapter_types ?? [] }))
+      const ag = r.members.filter((m: Member) => !m.human && !m.former).map((m: Member) => m.id)
+      setAgents((a) => (a.join() === ag.join() ? a : ag))
       // Keep the old message objects unless something changed, so memoized rows are not re-rendered every second.
       const sig = JSON.stringify(r.messages)
       if (sig !== lastSig.current) {
@@ -507,55 +674,30 @@ export default function App() {
   const busy = agents.filter((a) => status[a]?.busy && status[a].phase !== "已收到消息")
   const summary = busy.length
     ? busy.map((a) => `${name(a)} ${status[a].phase || "处理中"}`).join("；")
-    : "都在线，空闲中"
+    : `${Object.values(MEMBERS).filter((m) => !m.former).length} 位成员`
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="fixed inset-x-0 flex flex-col bg-background" style={{ top: vp?.top ?? 0, height: vp ? vp.h : "100dvh" }}>
+      <div className="fixed inset-x-0 flex bg-background" style={{ top: vp?.top ?? 0, height: vp ? vp.h : "100dvh" }}>
+      <div className="flex min-w-0 flex-1 flex-col">
         <header className="shrink-0 border-b bg-background/85 pt-[env(safe-area-inset-top)] backdrop-blur-md">
-          <div className={`${FRAME} flex h-14 items-center gap-3`}>
-            <button onClick={() => setOpen((o) => !o)} className="flex min-w-0 flex-1 flex-col items-start text-left" aria-expanded={open}>
-              <h1 className="text-[15px] font-semibold tracking-tight">{title}</h1>
+          <div className={`${FRAME} flex h-14 items-center gap-2`}>
+            <div className="flex min-w-0 flex-1 flex-col">
+              <h1 className="truncate text-[15px] font-semibold tracking-tight">{title}</h1>
               <span className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
                 <span className={`size-1.5 shrink-0 rounded-full ${busy.length ? "animate-pulse bg-emerald-500" : "bg-muted-foreground/40"}`} />
                 <span className="truncate">{summary}</span>
-                <ChevronDown className={`size-3.5 shrink-0 transition-transform duration-300 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
               </span>
-            </button>
-            <div className="flex -space-x-2">
-              {Object.keys(MEMBERS).map((id) => (
-                <div key={id} className="relative">
+            </div>
+            <button onClick={() => setShowMembers(true)} className="flex -space-x-2 lg:hidden" aria-label="成员">
+              {Object.keys(MEMBERS).filter((id) => !MEMBERS[id].former).map((id) => (
+                <span key={id} className="relative">
                   <Face id={id} className="size-8 ring-2 ring-background" />
                   {busy.includes(id) && <span className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-emerald-500 ring-2 ring-background" />}
-                </div>
+                </span>
               ))}
-            </div>
-          </div>
-          {/* Details of what each agent is doing; the grid row animates from 0 to its content height. */}
-          <div className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
-            <div className="overflow-hidden">
-              <div className={`${FRAME} flex flex-col gap-3 pb-3`}>
-                {agents.map((a) => {
-                  const s = status[a]
-                  return (
-                    <div key={a} className="flex gap-3">
-                      <Face id={a} className="size-6" />
-                      <div className="min-w-0 flex-1">
-                        <p className="flex items-center text-sm"><span className="font-medium">{name(a)}</span>
-                          <span className="ml-2 text-muted-foreground">{s?.busy ? `${s.phase || "处理中"} · ${Math.max(0, Math.round(now - s.since))} 秒` : "空闲"}</span>
-                          {s?.busy && MEMBERS[a]?.driven && (
-                            <button onClick={() => fetch("api/cancel", { method: "POST", body: JSON.stringify({ who: HUMAN, agent: a }) })}
-                              className="ml-auto flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent"><Square className="size-3" />停止</button>
-                          )}</p>
-                        {s?.busy && (activity[a] ?? []).slice(-4).map((x, i) => (
-                          <p key={i} className="truncate font-mono text-xs text-muted-foreground" title={x.text}><span className="tabular-nums opacity-60">{x.ts}</span> {x.text}</p>
-                        ))}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
+            </button>
+            <Button variant="ghost" size="icon" aria-label="群设置" className="size-9 rounded-full text-muted-foreground" onClick={() => setSettings(true)}><Settings className="size-[18px]" /></Button>
           </div>
         </header>
 
@@ -580,6 +722,20 @@ export default function App() {
           <div className={FRAME}><Typing busy={busy} status={status} activity={activity} /><Composer agents={agents} /></div>
         </div>
       </div>
+      {/* Desktop: the member list stays on the right, like a chat app's member sidebar. */}
+      <aside className="hidden w-64 shrink-0 overflow-y-auto border-l px-2 pt-3 lg:block">
+        <MemberList status={status} activity={activity} now={now} onOpen={setEditing} onAdd={() => setAdding(true)} />
+      </aside>
+      </div>
+      {showMembers && (
+        <Dialog open onOpenChange={setShowMembers}>
+          <DialogContent className="max-w-sm"><DialogTitle className="sr-only">成员</DialogTitle>
+            <MemberList status={status} activity={activity} now={now} onOpen={(id) => { setShowMembers(false); setEditing(id) }} onAdd={() => { setShowMembers(false); setAdding(true) }} />
+          </DialogContent>
+        </Dialog>)}
+      <MemberDialog id={editing} st={editing ? status[editing] : undefined} acts={editing ? activity[editing] ?? [] : []} now={now} onClose={() => setEditing(null)} />
+      {adding && <AddMemberDialog types={group.adapter_types} onClose={() => setAdding(false)} />}
+      {settings && <SettingsDialog group={group} agents={agents} onClose={() => setSettings(false)} />}
     </TooltipProvider>
   )
 }

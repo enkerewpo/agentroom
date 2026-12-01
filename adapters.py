@@ -19,6 +19,11 @@ class AdapterError(Exception):
 
 class Adapter:
     sees_images = False   # whether run() passes images to the model itself (otherwise their paths go into the prompt)
+    efforts = []          # thinking levels this CLI accepts, offered by /思考 and the settings panel
+    models = []           # well-known model names, offered as suggestions; any name the CLI accepts works
+
+    def models_hint(self):
+        return [m for m in dict.fromkeys([*self.conf.get('models', []), self.conf.get('model'), self.conf.get('chat_model'), *self.models]) if m]
 
     def __init__(self, conf):
         self.conf, self.proc, self.cancelled = conf, None, False
@@ -58,6 +63,7 @@ class Adapter:
 class Codex(Adapter):
     """OpenAI Codex CLI: `codex exec resume <session> --json`; the last agent message is written to a file with -o."""
     sees_images = True
+    efforts = ['low', 'medium', 'high', 'xhigh']
     PHASES = {'reasoning': '思考中', 'command_execution': '查阅文件', 'file_change': '修改文件', 'mcp_tool_call': '调用工具',
               'web_search': '查阅资料', 'agent_message': '撰写回复'}
 
@@ -97,6 +103,8 @@ class Codex(Adapter):
 class ClaudeCode(Adapter):
     """Anthropic Claude Code CLI: `claude -p --resume <session> --output-format stream-json`.
     It has no image flag, so image paths go into the prompt and Claude opens them with its Read tool."""
+    efforts = ['low', 'medium', 'high', 'xhigh', 'max']
+    models = ['opus', 'sonnet', 'haiku']
 
     def sessions(self):
         out = []
@@ -109,6 +117,7 @@ class ClaudeCode(Adapter):
         cmd = ['claude', '-p', '--resume', c['session'], '--output-format', 'stream-json', '--verbose',
                '--permission-mode', c.get('permission_mode', 'plan'), *c.get('args', []), prompt]
         if c.get('model'): cmd[2:2] = ['--model', c['model']]
+        if c.get('effort'): cmd[2:2] = ['--effort', c['effort']]
         p, watchdog = self._spawn(cmd, timeout)
         reply = ''
         for line in p.stdout:
@@ -134,6 +143,8 @@ class Dsh(Adapter):
     The headless profile ships with its credentials plugin off, so dsh-headless.patch.yml turns it on and runs use the
     API key saved on the dsh web Models page. Proxy variables are dropped: DeepSeek's stream breaks behind some proxies."""
     PROXY = ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy')
+    efforts = ['off', 'low', 'high', 'max']
+    models = ['deepseek-flash', 'deepseek-v4-pro']
 
     def sessions(self):
         out = []
@@ -144,7 +155,13 @@ class Dsh(Adapter):
     def run(self, prompt, images, on_phase, on_activity):
         c, timeout = self.conf, self.conf.get('timeout', 300)
         patch = Path(__file__).with_name('dsh-headless.patch.yml')
-        cmd = ['dsh', '--profile', 'headless', '--patch', str(patch), '--json', '--session-id', c['session'],
+        extra = []
+        if c.get('model') or c.get('effort'):   # model and thinking level are profile config in dsh, so pass a one-run patch
+            tmp = tempfile.NamedTemporaryFile('w', suffix='.yml', delete=False)
+            tmp.write("- id: agent-default-model\n  config:\n    provider: deepseek-official\n"
+                      f"    model: {c.get('model') or 'deepseek-flash'}\n" + (f"    reasoningEffort: {c['effort']}\n" if c.get('effort') else ''))
+            tmp.close(); extra = ['--patch', tmp.name]
+        cmd = ['dsh', '--profile', 'headless', '--patch', str(patch), *extra, '--json', '--session-id', c['session'],
                *(['--permission-mode', c['permission_mode']] if c.get('permission_mode') else []), prompt]
         env = {k: v for k, v in os.environ.items() if k not in self.PROXY}
         p, watchdog = self._spawn(cmd, timeout, env)
