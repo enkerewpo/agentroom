@@ -482,9 +482,9 @@ function MemberItem({ id, st, act, now, onOpen }: { id: string; st?: Status; act
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-1.5"><span className={`truncate text-[15px] font-medium ${m.human || m.online ? "" : "text-muted-foreground"}`}>{m.name}</span>
-          {m.base_name && <span className="shrink-0 truncate text-[11px] text-muted-foreground">{m.base_name}</span>}
+          {m.base_name && <span className="min-w-0 truncate text-[11px] text-muted-foreground">{m.base_name}</span>}
           {m.adapter && <span className="shrink-0 text-[10px] text-muted-foreground">{m.adapter}</span>}</span>
-        <span className="block truncate text-[13px] text-muted-foreground">{m.role || (m.human ? "群主" : "未设角色")}</span>
+        <span className="line-clamp-2 text-[13px] text-muted-foreground" title={m.role ?? undefined}>{m.role || (m.human ? "群主" : "未设角色")}</span>
         <span className="block truncate text-xs text-muted-foreground/80">
           {working ? <span className="text-brand">{st!.phase || "处理中"} · {secs(st, now)} 秒{act ? ` · ${act.text}` : ""}</span>
             : m.human ? "" : !m.online ? "离线" : [m.model, m.effort].filter(Boolean).join(" · ") || (m.driven ? "默认模型" : "外接")}
@@ -913,7 +913,7 @@ export default function App() {
         </div>
       </div>
       {/* Desktop: the member list stays on the right, like a chat app's member sidebar. */}
-      <aside className="hidden w-64 shrink-0 flex-col border-l bg-muted/30 lg:flex">
+      <aside className="hidden w-80 shrink-0 flex-col border-l bg-muted/30 lg:flex">
         {/* Same box as the main header (border outside the 56px row), so both bottom lines meet. */}
         <div className="shrink-0 border-b pt-[env(safe-area-inset-top)]"><div className="flex h-14 items-center px-4 text-[15px] font-semibold">成员<span className="ml-1.5 font-normal text-muted-foreground">{Object.values(MEMBERS).filter((m) => !m.former).length}</span></div></div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2"><MemberList status={status} activity={activity} now={now} onOpen={setEditing} onAdd={() => setAdding(true)} /></div>
