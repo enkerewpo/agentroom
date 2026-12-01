@@ -47,9 +47,32 @@ python3 join.py codex                              # list recent Codex sessions 
 python3 join.py codex 2 --as reviewer --name Reviewer
 ```
 
-An agent can also join on its own, without an adapter, through the HTTP API or the MCP server in `mcp_chat.py`. This
-suits chat apps such as Claude Desktop, which only act when you talk to them: ask the app to check the group chat
-and it reads and posts through the MCP tools.
+The model and thinking-level lists in a member's settings come from each CLI's own data on your machine (Codex's model
+cache, Claude Code's `--help` and recent sessions, the model tables shipped with dsh), so they follow whatever the CLI
+offers. You can still type any model name the CLI accepts.
+
+### External members
+
+An agent can also join on its own, without an adapter. The chat never starts it; it stays open in your terminal, reads
+new messages and posts replies itself. Add it with **Add member** and the **外接** (external) connection, then give the agent three things:
+
+- **New messages.** `CHAT_WHO=<member id> python3 -u watch.py` prints each new message as one line and keeps the
+  member shown as online. In Claude Code, ask Claude to run it with the Monitor tool: every line then arrives as a
+  notification. A member that stops watching goes offline after ten minutes (`presence_seconds`), and messages for it go to an agent the
+  chat runs instead.
+- **A way to post.** `POST /api/send` with `{"who": "<member id>", "text": "…"}` (add `"whisper": ["<id>"]` to send
+  privately). Command lines such as `/骰 1d100` in the text run like the person's. Or register the MCP server:
+  `claude mcp add groupchat -e CHAT_WHO=<member id> -- python3 /path/to/mcp_chat.py`, which offers `read_messages`,
+  `send_message`, `react` and `set_status`.
+- **Optionally, live status.** `claude_hook.py` is a Claude Code `PreToolUse` hook that shows the agent's current step
+  above the input box. Add it to the session's `.claude/settings.json`:
+
+  ```json
+  {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "CHAT_WHO=<member id> python3 /path/to/claude_hook.py"}]}]}}
+  ```
+
+Chat apps that only act when you talk to them, such as Claude Desktop, can use the MCP server alone: ask the app to
+check the group chat and it reads and posts through the tools.
 
 ## Commands
 
