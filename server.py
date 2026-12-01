@@ -530,6 +530,9 @@ def _default_effort(conf, deep):
     return conf.get('deep_effort', 'medium' if codex else None) if deep else conf.get('effort', 'low' if codex else None)
 
 
+given = {}   # agent -> id of the newest message its prompts have carried
+
+
 def worker(a):
     """One thread per adapter-driven agent: its messages are answered strictly in order, one run at a time."""
     ad, conf, name = runners[a], MEMBERS[a]['adapter'], MEMBERS[a]['name']
@@ -552,6 +555,14 @@ def worker(a):
                   + conf.get('instructions', INSTRUCTIONS).format(name=name) + ROLE_HINT)
         # Light chat goes to a faster model; anything matching deep_pattern (or long) gets the main one.
         deep = len(prompt) > 400 or (conf.get('deep_pattern') and re.search(conf['deep_pattern'], prompt))
+        # An agent only gets the messages routed to it, so "你呢" would make no sense alone: add what was said in the
+        # room since it last spoke (or the last few messages the first time), including dice and other system lines.
+        since = given.get(a) or max((x['id'] for x in by_id.values() if x['who'] == a and x['id'] < batch[0]['id']), default=batch[0]['id'] - 9)
+        earlier = [x for x in by_id.values() if since < x['id'] < batch[0]['id'] and x['who'] != a and visible(x, a)][-40:]
+        if earlier:
+            prompt = ('（你上次发言以来群里的其他消息，供理解上下文：\n' + '\n'.join(line(x)[:400] for x in earlier) + '）\n（下面是需要你回复的：）\n'
+                      + prompt)
+        given[a] = batch[-1]['id']
         # A model or thinking level set at run time is used as is; otherwise light chat goes to chat_model.
         ad.conf = dict(conf, model=overrides.get(a, {}).get('model') or (conf.get('model') if deep else conf.get('chat_model', conf.get('model'))),
                        effort=overrides.get(a, {}).get('effort') or _default_effort(conf, deep))
