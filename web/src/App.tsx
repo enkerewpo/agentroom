@@ -19,7 +19,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 type Msg = { id: number; who: string; text: string; ts: string; day?: string; mentions?: string[]; images?: string[]; reply_to?: number; files?: FileRef[]; routed?: { to: string[]; why: string }; whisper?: string[]; reactions: Record<string, string[]> }
 type Member = { id: string; name: string; human: boolean; driven: boolean; avatar: string | null; former?: boolean
   adapter?: string | null; role?: string | null; model?: string | null; effort?: string | null; models?: string[]; efforts?: string[]; catalog?: { id: string; name: string; efforts?: string[] }[]
-  session?: string | null; keywords?: string[]; online?: boolean; model_default?: string | null; effort_default?: string | null }
+  session?: string | null; keywords?: string[]; online?: boolean; model_default?: string | null; effort_default?: string | null; base_name?: string | null }
 type Command = { name: string; usage: string; about: string }
 type FileRef = { url: string; name: string; size: number }
 type Group = { title: string; default_agent?: string; rules: string; shared_dir: string; adapter_types: string[] }
@@ -482,6 +482,7 @@ function MemberItem({ id, st, act, now, onOpen }: { id: string; st?: Status; act
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-1.5"><span className={`truncate text-[15px] font-medium ${m.human || m.online ? "" : "text-muted-foreground"}`}>{m.name}</span>
+          {m.base_name && <span className="shrink-0 truncate text-[11px] text-muted-foreground">{m.base_name}</span>}
           {m.adapter && <span className="shrink-0 text-[10px] text-muted-foreground">{m.adapter}</span>}</span>
         <span className="block truncate text-[13px] text-muted-foreground">{m.role || (m.human ? "群主" : "未设角色")}</span>
         <span className="block truncate text-xs text-muted-foreground/80">

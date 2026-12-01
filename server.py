@@ -103,6 +103,16 @@ def setting(a, key):
     return MEMBERS[a].get('role') if key == 'role' else (MEMBERS[a].get('adapter') or {}).get(key)
 
 
+def shown(k):
+    """The name a member goes by in the chat: a nickname set with /昵称, else the configured name."""
+    return (setting(k, 'nick') or MEMBERS[k]['name']) if k in MEMBERS else k
+
+
+def aliases(k):
+    """Every name that refers to member k in an @ or a command: id, configured name and nickname."""
+    return {k, MEMBERS[k]['name'], setting(k, 'nick')} - {None}
+
+
 def save_conf():
     CONF['members'] = list(MEMBERS.values())
     CONF_PATH.write_text(json.dumps(CONF, ensure_ascii=False, indent=1))
@@ -184,7 +194,7 @@ def plain(text):
 def mentions(text):
     text = plain(text)
     return sorted({k for k, m in MEMBERS.items()
-                   if any(re.search('@' + re.escape(x) + r'(?![A-Za-z0-9_])', text, re.I) for x in {k, m['name']})})
+                   if any(re.search('@' + re.escape(x) + r'(?![A-Za-z0-9_])', text, re.I) for x in aliases(k))})
 
 
 def store(src, ext):
@@ -248,7 +258,7 @@ def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
         return [a for a in AGENTS if a != who and online(a)], '@所有人'
     if mentioned: return [a for a in mentioned if a in AGENTS and a != who], '点名'
     # Starting a message with someone's name ("claude 你怎么…") addresses them as surely as an @.
-    lead = next((a for a in AGENTS if a != who and re.match(rf'\s*({re.escape(a)}|{re.escape(MEMBERS[a]["name"])})(?![A-Za-z0-9_])', text, re.I)), None)
+    lead = next((a for a in AGENTS if a != who and re.match(r'\s*(' + '|'.join(map(re.escape, aliases(a))) + r')(?![A-Za-z0-9_])', text, re.I)), None)
     if lead: return [lead], '点名'
     if reply_to in by_id and by_id[reply_to]['who'] in AGENTS and by_id[reply_to]['who'] != who:
         return [by_id[reply_to]['who']], '回复'
@@ -284,7 +294,7 @@ def dispatch(m):
     keyword matching if it fails or answers with nobody valid."""
     live = [a for a in AGENTS if online(a)]
     msgs = state()
-    names = lambda w: MEMBERS.get(w, {}).get('name', w)
+    names = shown
     roster = '\n'.join(f"- {a}（{names(a)}）：角色 {setting(a, 'role') or '未设'}；擅长 {'、'.join(MEMBERS[a].get('about_keywords', [])) or '未写'}" for a in live)
     recent = '\n'.join(f"[{names(x['who'])}] {x['text'][:200]}" for x in msgs[-7:-1])
     prompt = ('你是群聊的分派器，只判断最后一条消息该交给谁回复，不回答问题本身。只输出 JSON：{"to":["成员id"],"why":"不超过12字的理由"}。'
@@ -326,8 +336,8 @@ def unanswered(m, a):
     if status.get(a, {}).get('phase') == RECEIVED: status[a] = {'busy': False, 'phase': '', 'since': time.time()}
     alt = next((x for x in AGENTS if x in runners and x != m['who']), None)
     if not alt: return
-    with lock: append({'type': 'route', 'target': m['id'], 'to': [alt], 'why': f"{MEMBERS[a]['name']} 没有回应，改派"})
-    post(SYSTEM, f"{MEMBERS[a]['name']} 两分钟没有回应，这条改由 {MEMBERS[alt]['name']} 回复")
+    with lock: append({'type': 'route', 'target': m['id'], 'to': [alt], 'why': f"{shown(a)} 没有回应，改派"})
+    post(SYSTEM, f"{shown(a)} 两分钟没有回应，这条改由 {shown(alt)} 回复")
     queues[alt].put(m)
 
 
@@ -344,6 +354,7 @@ COMMANDS = [   # name, aliases, usage, what it does; listed for the composer's "
     ('角色', ['role'], '/角色 @成员 描述', '设置成员的角色，"自动"清除'),
     ('模型', ['model'], '/模型 @成员 模型名', '指定成员用的模型，"自动"恢复默认'),
     ('思考', ['effort', 'thinking'], '/思考 @成员 档位', '指定思考强度，"自动"恢复默认'),
+    ('昵称', ['nick', 'nickname'], '/昵称 @成员 新名字', '改成员在群里显示的名字（例如跑团时用角色名），"自动"恢复原名'),
     ('停止', ['stop'], '/停止 @成员', '停下成员正在进行的回复'),
     ('成员', ['who', 'members'], '/成员', '列出成员、角色、模型和思考强度'),
     ('群规', ['rules'], '/群规', '显示群里的聊天和协作规则'),
@@ -358,7 +369,7 @@ def member_line(k):
     m, ad = MEMBERS[k], runners.get(k)
     bits = [setting(k, 'role') or '未设角色']
     if ad: bits += [f"模型 {setting(k, 'model') or '默认'}", f"思考 {setting(k, 'effort') or '默认'}"]
-    return f"{m['name']}：" + '，'.join(bits)
+    return f"{shown(k)}{'（' + m['name'] + '）' if setting(k, 'nick') else ''}：" + '，'.join(bits)
 
 
 def command(text):
@@ -395,16 +406,19 @@ def command(text):
         CONF['title'] = rest[:40]; save_conf(); return f"群名改为“{CONF['title']}”"
     if not target: return f'要指定成员，例如 {next(u for c, _, u, _ in COMMANDS if c == name)}'
     if name == '停止':
-        if target not in runners: return f'{MEMBERS[target]["name"]} 不是由这里驱动的，停不了'
+        if target not in runners: return f'{shown(target)} 不是由这里驱动的，停不了'
         while not queues[target].empty(): queues[target].get()
-        runners[target].cancel(); return f'已停止 {MEMBERS[target]["name"]}'
-    key = {'角色': 'role', '模型': 'model', '思考': 'effort'}[name]
-    if key != 'role':
+        runners[target].cancel(); return f'已停止 {shown(target)}'
+    key = {'角色': 'role', '模型': 'model', '思考': 'effort', '昵称': 'nick'}[name]
+    if key == 'nick' and value not in ('', '自动', 'auto'):
+        if len(value) > 20 or re.search(r'[\s@]', value): return '昵称最多 20 个字，不能有空格和 @'
+        if any(k != target and value.lower() in {x.lower() for x in aliases(k)} for k in MEMBERS): return f'“{value}”已经有人在用了'
+    if key in ('model', 'effort'):
         ad = runners.get(target)
-        if not ad: return f'{MEMBERS[target]["name"]} 不是由这里驱动的，模型和思考强度要在它那边设置'
+        if not ad: return f'{shown(target)} 不是由这里驱动的，模型和思考强度要在它那边设置'
         levels = ad.efforts(setting(target, 'model') or ad.conf.get('model'))
         if key == 'effort' and value not in ('', '自动', 'auto') and levels and value not in levels:
-            return f'{MEMBERS[target]["name"]} 支持的思考强度：' + '、'.join(levels)
+            return f'{shown(target)} 支持的思考强度：' + '、'.join(levels)
     set_setting(target, key, value)
     return member_line(target)
 
@@ -419,7 +433,7 @@ def nl_command(text):
     if len(t) > 60 or '\n' in t: return None
     g = re.match(r'^(?:把|将)?\s*群名\s*(?:改成|改为|换成|设为|叫)\s*[“"]?(.+?)[”"]?\s*$', t)
     if g: return f'/群名 {g.group(1)}'
-    names = '|'.join(sorted({re.escape(x) for k, m in MEMBERS.items() for x in (k, m['name'])}, key=len, reverse=True))
+    names = '|'.join(sorted({re.escape(x) for k in MEMBERS for x in aliases(k)}, key=len, reverse=True))
     N = rf'@?(?P<who>{names})'
     pats = [
         ('思考', rf'^(?:请|让|把|给|帮)?\s*{N}\s*的?\s*(?:思考|推理|thinking)\s*(?:强度|档位|等级|level)?\s*(?:调|改|设|换|切)?\s*(?:成|到|为)?\s*(?P<v>[\w.-]+)\s*$'),
@@ -430,11 +444,11 @@ def nl_command(text):
     for cmd, pat in pats:
         m = re.match(pat, t, re.I)
         if not m: continue
-        k = next(k for k, mm in MEMBERS.items() if m.group('who').lower() in (k.lower(), mm['name'].lower()))
+        k = next(k for k in MEMBERS if m.group('who').lower() in {x.lower() for x in aliases(k)})
         v = (m.groupdict().get('v') or '').strip()
         if cmd == '思考': v = EFFORT_WORDS.get(v, v.lower())
         if cmd == '模型' and v in ('默认', '自动'): v = '自动'
-        return f"/{cmd} @{MEMBERS[k]['name']} {v}".strip()
+        return f"/{cmd} @{shown(k)} {v}".strip()
     return None
 
 
@@ -478,7 +492,7 @@ INSTRUCTIONS = ('（以 {name} 身份简短回复，只读不改文件。需要�
                 '你的最终回复会自动发到群里。）')
 
 
-ROLE_HINT = ('（群里有命令可用：/角色 @成员 描述、/模型 @成员 模型名、/思考 @成员 档位、/停止 @成员、/群名 新名字、/骰 1d100、/看板 标题｜说明｜图片绝对路径。'
+ROLE_HINT = ('（群里有命令可用：/角色 @成员 描述、/模型 @成员 模型名、/思考 @成员 档位、/昵称 @成员 新名字、/停止 @成员、/群名 新名字、/骰 1d100、/看板 标题｜说明｜图片绝对路径。'
              '需要时在回复末尾单独一行写命令，它会被执行而不显示在你的回复里；不写 @成员 时作用于你自己。）')
 
 
@@ -488,10 +502,10 @@ def run_agent_commands(a, reply):
     for line in reply.split('\n'):
         cmd = line.strip()
         if re.match(r'^/(群名|rename|title|骰|roll|看板|board)\b', cmd):
-            post(SYSTEM, f"{MEMBERS[a]['name']} 执行 `{cmd}`：\n" + (command(cmd) or ''))
-        elif re.match(r'^/(角色|role|模型|model|思考|effort|thinking|停止|stop)\b', cmd):
+            post(SYSTEM, f"{shown(a)} 执行 `{cmd}`：\n" + (command(cmd) or ''))
+        elif re.match(r'^/(角色|role|模型|model|思考|effort|thinking|昵称|nick|nickname|停止|stop)\b', cmd):
             if not mentions(cmd): cmd = re.sub(r'^(/\S+)', lambda m: f"{m.group(1)} @{MEMBERS[a]['name']}", cmd)
-            post(SYSTEM, f"{MEMBERS[a]['name']} 执行 `{cmd}`：\n" + (command(cmd) or ''))
+            post(SYSTEM, f"{shown(a)} 执行 `{cmd}`：\n" + (command(cmd) or ''))
         else: kept.append(line)
     return '\n'.join(kept).strip()
 
@@ -519,7 +533,7 @@ def _default_effort(conf, deep):
 def worker(a):
     """One thread per adapter-driven agent: its messages are answered strictly in order, one run at a time."""
     ad, conf, name = runners[a], MEMBERS[a]['adapter'], MEMBERS[a]['name']
-    names = lambda w: MEMBERS.get(w, {}).get('name', w)
+    names = shown
     while True:
         batch = [queues[a].get()]
         while not queues[a].empty(): batch.append(queues[a].get())   # answer a backlog once, not message by message
@@ -532,7 +546,7 @@ def worker(a):
             quote = f"（回复第 {r['id']} 条 {names(r['who'])}：{r['text'][:60]}）" if r else ''
             return f"[群聊第 {b['id']} 条, {names(b['who'])}]{quote} {b['text']}"
         roster = '；'.join(f"{names(k)}{'（' + setting(k, 'role') + '）' if setting(k, 'role') else ''}" for k in MEMBERS)
-        mine = f'你在群里的角色：{setting(a, "role")}。' if setting(a, 'role') else ''
+        mine = (f'你在群里的角色：{setting(a, "role")}。' if setting(a, 'role') else '') + (f'你现在的群昵称是“{shown(a)}”。' if setting(a, 'nick') else '')
         rules = CONF.get('rules', RULES).format(shared=SHARED)
         prompt = (f'（群成员：{roster}。{mine}）\n（群规：\n{rules}）\n' + '\n'.join(map(line, batch)) + '\n\n'
                   + conf.get('instructions', INSTRUCTIONS).format(name=name) + ROLE_HINT)
@@ -623,7 +637,7 @@ class H(BaseHTTPRequestHandler):
             for a in AGENTS:
                 if status[a]['busy'] and status[a]['phase'] == RECEIVED and time.time() - status[a]['since'] > 120:
                     status[a] = {'busy': False, 'phase': '', 'since': time.time()}
-            members = [{'id': k, 'name': m['name'], 'human': bool(m.get('human')), 'driven': k in queues,
+            members = [{'id': k, 'name': shown(k), 'base_name': m['name'] if setting(k, 'nick') else None, 'human': bool(m.get('human')), 'driven': k in queues,
                         'adapter': (m.get('adapter') or {}).get('type'), 'role': setting(k, 'role'),
                         # model / effort: what was chosen at run time (None = automatic); *_default: what automatic means
                         'model': overrides.get(k, {}).get('model'), 'effort': overrides.get(k, {}).get('effort'),
@@ -637,11 +651,11 @@ class H(BaseHTTPRequestHandler):
                          'avatar': 'avatars/' + f['avatar'] if f.get('avatar') else None} for f in CONF.get('former_members', []) if f['id'] not in MEMBERS]
             from urllib.parse import parse_qs, urlparse
             viewer = parse_qs(urlparse(self.path).query).get('who', [HUMAN])[0] if self.local() else HUMAN
-            shown = [x for x in state() if visible(x, viewer)]
+            msgs = [x for x in state() if visible(x, viewer)]
             return self.send(200, {'title': CONF.get('title', '群聊'), 'default_agent': CONF.get('default_agent'),
                                    'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED), 'board': board,
                                    'adapter_types': sorted(adapters.ADAPTERS), 'members': members, 'commands': [{'name': c, 'usage': u, 'about': d} for c, _, u, d in COMMANDS], 'messages': state(), 'status': status,
-                                   'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time()} | {'messages': shown})
+                                   'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time()} | {'messages': msgs})
         if path == '/api/sessions':   # an adapter's sessions on this machine, for the add-member dialog
             from urllib.parse import parse_qs, urlparse
             t = parse_qs(urlparse(self.path).query).get('type', [''])[0]
