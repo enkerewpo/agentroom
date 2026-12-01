@@ -239,9 +239,14 @@ def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
     live = [a for a in AGENTS if online(a)]   # an agent that is not listening would leave the message unanswered
     if not live: return [], '没有在线的成员'
     if EVERYONE.search(text): return live[:CONF.get('everyone_limit', 2)], '问大家'
-    for m in reversed(msgs[-8:]):   # the agent the person was just talking with keeps the floor for a while
+    # The agent the person's last message went to keeps the floor for a while; an agent that merely posted in between
+    # (a report, a daily digest) does not take it over.
+    for m in reversed(msgs[-12:]):
         if time.time() - m.get('at', 0) > CONF.get('follow_seconds', 600): break
-        if m['who'] in live: return [m['who']], '接着聊'
+        if m['who'] == HUMAN and (m.get('routed') or {}).get('to'):
+            peer = next((a for a in m['routed']['to'] if a in live), None)
+            if peer: return [peer], '接着聊'
+            break
     if dispatcher: return [], DISPATCH
     return keyword_pick(text, live)
 
