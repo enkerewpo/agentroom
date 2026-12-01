@@ -705,7 +705,8 @@ class H(BaseHTTPRequestHandler):
         if not self.local() and who != HUMAN: return self.send(403, {'error': 'remote clients post as the human member only'})
         if who not in MEMBERS: return self.send(400, {'error': 'who'})
         if self.path == '/api/send' and who == HUMAN and d.get('text', '').strip():
-            cmd = d['text'].strip() if d['text'].strip().startswith('/') else nl_command(d['text'])
+            bare = re.sub(r'^(\s*@\S+)+\s*', '', d['text']).strip()   # "@all /骰 1d100" is still a command
+            cmd = bare if bare.startswith('/') else nl_command(d['text'])
             out = command(cmd) if cmd else None
             if out is not None:
                 m = post(who, d['text'], to=[]); post(SYSTEM, (f'执行 `{cmd}`：\n' if cmd != d['text'].strip() else '') + out)
