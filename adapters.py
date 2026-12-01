@@ -9,8 +9,21 @@ Every adapter does the same four things, so the server and the page treat all ag
 Agents' tool calls and reasoning only ever reach the live status line; the chat log gets the final reply only.
 An agent with no adapter is "external": it joins on its own through the HTTP API or mcp_chat.py.
 """
-import json, os, re, shlex, signal, subprocess, tempfile, threading
+import functools, json, os, re, shlex, shutil, signal, subprocess, tempfile, threading, time
 from pathlib import Path
+
+
+def _cached(seconds):
+    """Remember a method's result for a while: catalogs come from files and CLI help that rarely change."""
+    def wrap(f):
+        memo = {}
+        @functools.wraps(f)
+        def inner(self):
+            key = type(self)
+            if key not in memo or time.time() - memo[key][0] > seconds: memo[key] = (time.time(), f(self))
+            return memo[key][1]
+        return inner
+    return wrap
 
 
 class AdapterError(Exception):
@@ -19,11 +32,21 @@ class AdapterError(Exception):
 
 class Adapter:
     sees_images = False   # whether run() passes images to the model itself (otherwise their paths go into the prompt)
-    efforts = []          # thinking levels this CLI accepts, offered by /思考 and the settings panel
-    models = []           # well-known model names, offered as suggestions; any name the CLI accepts works
+
+    def catalog(self):
+        """The models this CLI offers, read from the CLI's own data: [{'id', 'name', 'efforts'}]. Any other name the
+        CLI accepts still works; config may add `models` and `efforts` for CLIs that publish no list."""
+        return []
 
     def models_hint(self):
-        return [m for m in dict.fromkeys([*self.conf.get('models', []), self.conf.get('model'), self.conf.get('chat_model'), *self.models]) if m]
+        return [m for m in dict.fromkeys([*self.conf.get('models', []), self.conf.get('model'), self.conf.get('chat_model'),
+                                          *(m['id'] for m in self.catalog())]) if m]
+
+    def efforts(self, model=None):
+        """Thinking levels for one model, or every level any model takes when the model is unknown."""
+        cat = self.catalog()
+        own = next((m['efforts'] for m in cat if m['id'] == model and m.get('efforts')), None)
+        return own or list(dict.fromkeys(e for m in cat for e in m.get('efforts') or [])) or self.conf.get('efforts', [])
 
     def __init__(self, conf):
         self.conf, self.proc, self.cancelled = conf, None, False
@@ -63,15 +86,29 @@ class Adapter:
 class Codex(Adapter):
     """OpenAI Codex CLI: `codex exec resume <session> --json`; the last agent message is written to a file with -o."""
     sees_images = True
-    efforts = ['low', 'medium', 'high', 'xhigh']
+
+    @_cached(600)
+    def catalog(self):
+        # The CLI keeps the list of models the signed-in account can use here; hidden ones are internal.
+        try: ms = json.loads(Path('~/.codex/models_cache.json').expanduser().read_text())['models']
+        except (OSError, ValueError, KeyError): return []
+        return [{'id': m['slug'], 'name': m.get('display_name') or m['slug'],
+                 'efforts': [e['effort'] for e in m.get('supported_reasoning_levels') or []]} for m in ms if m.get('visibility') != 'hide']
     PHASES = {'reasoning': '思考中', 'command_execution': '查阅文件', 'file_change': '修改文件', 'mcp_tool_call': '调用工具',
               'web_search': '查阅资料', 'agent_message': '撰写回复'}
 
     def sessions(self):
+        names = {}   # thread names the user gave (or Codex generated), latest wins
+        try:
+            for line in Path('~/.codex/session_index.jsonl').expanduser().read_text().splitlines():
+                try: e = json.loads(line); names[e['id']] = e.get('thread_name') or names.get(e['id'])
+                except (ValueError, KeyError): pass
+        except OSError: pass
         out = []
         for f in sorted(Path('~/.codex/sessions').expanduser().rglob('rollout-*.jsonl'), key=lambda f: f.stat().st_mtime, reverse=True)[:30]:
             sid = re.search(r'([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$', f.name)
-            out.append({'id': sid.group(1) if sid else f.stem, 'title': _first_user_text(f), 'path': str(f)})
+            sid = sid.group(1) if sid else f.stem
+            out.append({'id': sid, 'title': names.get(sid) or _first_user_text(f), 'path': str(f), 'updated': int(f.stat().st_mtime), 'project': _cwd(f)})
         return out
 
     def run(self, prompt, images, on_phase, on_activity):
@@ -103,13 +140,34 @@ class Codex(Adapter):
 class ClaudeCode(Adapter):
     """Anthropic Claude Code CLI: `claude -p --resume <session> --output-format stream-json`.
     It has no image flag, so image paths go into the prompt and Claude opens them with its Read tool."""
-    efforts = ['low', 'medium', 'high', 'xhigh', 'max']
-    models = ['opus', 'sonnet', 'haiku']
+
+    @_cached(600)
+    def catalog(self):
+        # Claude Code publishes no model list: take the aliases and effort levels its --help names, plus the full model
+        # ids recent local sessions actually ran on.
+        try: help_text = subprocess.run(['claude', '--help'], capture_output=True, text=True, timeout=20).stdout
+        except (OSError, subprocess.SubprocessError): help_text = ''
+        flat = ' '.join(help_text.split())
+        m = re.search(r'--effort <level>.*?\(([^)]*)\)', flat)
+        efforts = [e.strip() for e in m.group(1).split(',')] if m else []
+        m = re.search(r'--model <model>(.*?)--\w', flat)
+        names = re.findall(r"'([a-z][\w.-]*)'", m.group(1)) if m else []
+        logs = sorted(Path('~/.claude/projects').expanduser().glob('*/*.jsonl'), key=lambda f: f.stat().st_mtime, reverse=True)[:40]
+        for f in logs:
+            with open(f, 'rb') as fh:
+                fh.seek(max(0, f.stat().st_size - 200_000))
+                names += re.findall(r'"model":"(claude-[\w.-]+)"', fh.read().decode('utf-8', 'ignore'))
+        return [{'id': n, 'name': n, 'efforts': efforts} for n in dict.fromkeys(names)]
 
     def sessions(self):
         out = []
         for f in sorted(Path('~/.claude/projects').expanduser().glob('*/*.jsonl'), key=lambda f: f.stat().st_mtime, reverse=True)[:30]:
-            out.append({'id': f.stem, 'title': _first_user_text(f), 'path': str(f)})
+            # Claude Code records the session's own title (one the user set, else one it generated) and its working directory.
+            with f.open('rb') as fh:
+                fh.seek(max(0, f.stat().st_size - 400_000)); tail = fh.read().decode('utf-8', 'ignore')
+            titles = re.findall(r'"customTitle":"([^"]*)"', tail) or re.findall(r'"aiTitle":"([^"]*)"', tail)
+            out.append({'id': f.stem, 'title': titles[-1] if titles else _first_user_text(f), 'path': str(f), 'updated': int(f.stat().st_mtime),
+                        'project': _cwd(f) or f.parent.name})
         return out
 
     def run(self, prompt, images, on_phase, on_activity):
@@ -143,14 +201,39 @@ class Dsh(Adapter):
     The headless profile ships with its credentials plugin off, so dsh-headless.patch.yml turns it on and runs use the
     API key saved on the dsh web Models page. Proxy variables are dropped: DeepSeek's stream breaks behind some proxies."""
     PROXY = ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy')
-    efforts = ['off', 'low', 'high', 'max']
-    models = ['deepseek-flash', 'deepseek-v4-pro']
+
+    @_cached(600)
+    def catalog(self):
+        # dsh bundles its providers' model tables; a level mapped to null is one the model does not take.
+        exe = shutil.which('dsh')
+        if not exe: return []
+        root = Path(os.path.realpath(exe)).parent
+        while root != root.parent and not (root / 'node_modules').is_dir(): root = root.parent
+        found = list((root / 'node_modules').glob('**/pi-ai/dist/providers/data/deepseek.json'))
+        try: table = json.loads(found[0].read_text())
+        except (IndexError, OSError, ValueError): return []
+        return [{'id': m['id'], 'name': m.get('name') or m['id'],
+                 'efforts': ['off', *dict.fromkeys(v for v in (m.get('thinkingLevelMap') or {}).values() if v)] if m.get('reasoning') else []}
+                for api in table.values() for m in api.values() if m.get('type', 'chat') == 'chat']
 
     def sessions(self):
         out = []
         for d in sorted(Path('~/.dsh/sessions').expanduser().glob('*/session-*'), key=lambda d: d.stat().st_mtime, reverse=True)[:30]:
-            out.append({'id': d.name, 'title': 'workspace ' + d.parent.name.strip('-').replace('-', '/'), 'path': str(d)})
+            cwd, title = self._head(d)
+            out.append({'id': d.name, 'title': title, 'project': cwd or d.parent.name, 'path': str(d), 'updated': int(d.stat().st_mtime)})
         return out
+
+    @staticmethod
+    def _head(d):
+        """A session's working directory (its first record) and latest title. The log is zstd-compressed; without the
+        zstd tool both stay empty and the folder name stands in."""
+        log = d / 'session.v4.jsonl.zstd'
+        if not (log.exists() and shutil.which('zstd')): return None, ''
+        try: text = subprocess.run(['zstd', '-dc', str(log)], capture_output=True, timeout=10).stdout[:8_000_000].decode('utf-8', 'ignore')
+        except (OSError, subprocess.SubprocessError): return None, ''
+        cwd = re.search(r'"cwd":"([^"]*)"', text[:2000])
+        titles = re.findall(r'"title":"([^"]*)"', text)
+        return (cwd.group(1).replace(str(Path.home()), '~', 1) if cwd else None), (titles[-1] if titles else '')
 
     def run(self, prompt, images, on_phase, on_activity):
         c, timeout = self.conf, self.conf.get('timeout', 300)
@@ -212,6 +295,14 @@ ADAPTERS = {'codex': Codex, 'claude-code': ClaudeCode, 'dsh': Dsh, 'command': Co
 def make(conf):
     if conf['type'] not in ADAPTERS: raise SystemExit(f"unknown adapter type {conf['type']!r}; known: {', '.join(ADAPTERS)}")
     return ADAPTERS[conf['type']](conf)
+
+
+def _cwd(f):
+    """The working directory a transcript records, home shortened to ~."""
+    try:
+        with f.open('rb') as fh: m = re.search(r'"cwd":"([^"]*)"', fh.read(200_000).decode('utf-8', 'ignore'))
+    except OSError: return None
+    return m.group(1).replace(str(Path.home()), '~', 1) if m else None
 
 
 def _first_user_text(f):

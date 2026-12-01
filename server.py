@@ -402,8 +402,9 @@ def command(text):
     if key != 'role':
         ad = runners.get(target)
         if not ad: return f'{MEMBERS[target]["name"]} 不是由这里驱动的，模型和思考强度要在它那边设置'
-        if key == 'effort' and value not in ('', '自动', 'auto') and ad.efforts and value not in ad.efforts:
-            return f'{MEMBERS[target]["name"]} 支持的思考强度：' + '、'.join(ad.efforts)
+        levels = ad.efforts(setting(target, 'model') or ad.conf.get('model'))
+        if key == 'effort' and value not in ('', '自动', 'auto') and levels and value not in levels:
+            return f'{MEMBERS[target]["name"]} 支持的思考强度：' + '、'.join(levels)
     set_setting(target, key, value)
     return member_line(target)
 
@@ -493,6 +494,20 @@ def run_agent_commands(a, reply):
             post(SYSTEM, f"{MEMBERS[a]['name']} 执行 `{cmd}`：\n" + (command(cmd) or ''))
         else: kept.append(line)
     return '\n'.join(kept).strip()
+
+
+def _default_model_label(k):
+    c = (MEMBERS[k].get('adapter') or {})
+    if k not in runners: return None
+    if c.get('chat_model') and c.get('chat_model') != c.get('model'): return f"{c['chat_model']}（闲聊）/ {c.get('model') or '默认'}（正事）"
+    return c.get('model') or 'CLI 默认'
+
+
+def _default_effort_label(k):
+    c = (MEMBERS[k].get('adapter') or {})
+    if k not in runners: return None
+    if c.get('type') == 'codex': return f"{c.get('effort', 'low')}（闲聊）/ {c.get('deep_effort', 'medium')}（正事）"
+    return c.get('effort') or ('high' if c.get('type') == 'dsh' else 'CLI 默认')
 
 
 def _default_effort(conf, deep):
@@ -610,8 +625,12 @@ class H(BaseHTTPRequestHandler):
                     status[a] = {'busy': False, 'phase': '', 'since': time.time()}
             members = [{'id': k, 'name': m['name'], 'human': bool(m.get('human')), 'driven': k in queues,
                         'adapter': (m.get('adapter') or {}).get('type'), 'role': setting(k, 'role'),
-                        'model': setting(k, 'model') if k in runners else None, 'effort': setting(k, 'effort') if k in runners else None,
-                        'models': runners[k].models_hint() if k in runners else [], 'efforts': runners[k].efforts if k in runners else [],
+                        # model / effort: what was chosen at run time (None = automatic); *_default: what automatic means
+                        'model': overrides.get(k, {}).get('model'), 'effort': overrides.get(k, {}).get('effort'),
+                        'model_default': _default_model_label(k), 'effort_default': _default_effort_label(k),
+                        'models': runners[k].models_hint() if k in runners else [],
+                        'catalog': runners[k].catalog() if k in runners else [],
+                        'efforts': runners[k].efforts(overrides.get(k, {}).get('model') or m['adapter'].get('model')) if k in runners else [],
                         'session': (m.get('adapter') or {}).get('session'), 'keywords': m.get('about_keywords', []), 'online': k == HUMAN or online(k),
                         'avatar': 'avatars/' + m['avatar'] if m.get('avatar') else None} for k, m in MEMBERS.items()]
             members += [{'id': f['id'], 'name': f['name'], 'former': True, 'human': False, 'driven': False,
@@ -627,7 +646,7 @@ class H(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs, urlparse
             t = parse_qs(urlparse(self.path).query).get('type', [''])[0]
             if t not in adapters.ADAPTERS: return self.send(400, {'error': 'type'})
-            return self.send(200, adapters.make({'type': t}).sessions()[:20])
+            return self.send(200, adapters.make({'type': t}).sessions()[:30])
         if path == '/api/route':   # who would be asked if the person sent this now; the composer shows it
             from urllib.parse import parse_qs, urlparse
             q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
@@ -698,8 +717,11 @@ class H(BaseHTTPRequestHandler):
                 if k in d: CONF[k] = d[k]
             save_conf(); return self.send(200, {})
         if self.path == '/api/member' and d.get('member') in MEMBERS:   # role, model and thinking level of any member
+            k = d['member']
             for key in ('role', 'model', 'effort'):
-                if key in d: set_setting(d['member'], key, d[key])
+                if key in d: set_setting(k, key, d[key])
+            if d.get('session') and k in runners and who == HUMAN:   # bind the agent to another of its sessions
+                MEMBERS[k]['adapter']['session'] = d['session']; runners[k].conf['session'] = d['session']; save_conf()
             return self.send(200, {'line': member_line(d['member'])})
         if self.path == '/api/send':
             images = [u for u in d.get('images') or [] if re.fullmatch(r'uploads/[0-9a-f]{12}\.\w+', u)]
@@ -709,11 +731,13 @@ class H(BaseHTTPRequestHandler):
                 text, extra = pull_local_media(''.join('![](%s)' % p for p in d.get('files') or []))
                 images += extra
                 if text: return self.send(400, {'error': '附件不存在或格式不支持: ' + text})
-            if not (d.get('text', '').strip() or images or attached) or who in queues: return self.send(400, {'error': 'empty'})
+            if who in queues or not (d.get('text', '').strip() or images or attached): return self.send(400, {'error': 'empty'})
+            text = run_agent_commands(who, d.get('text', '')) if who in AGENTS else d.get('text', '')   # external agents run commands too
             if who in AGENTS: status[who] = {'busy': False, 'phase': '', 'since': time.time()}
+            if not (text.strip() or images or attached): return self.send(200, {})
             to = d.get('to') if isinstance(d.get('to'), list) else None
             wh = [x for x in d.get('whisper') or [] if x in MEMBERS] or None
-            return self.send(200, post(who, d.get('text', ''), images, d.get('reply_to'), to, attached, wh))
+            return self.send(200, post(who, text, images, d.get('reply_to'), to, attached, wh))
         if self.path == '/api/react' and d.get('emoji') and d.get('target'):
             react(d['target'], d['emoji'], who)
             if who in AGENTS and status[who]['phase'] == RECEIVED: status[who] = {'busy': False, 'phase': '', 'since': time.time()}   # an emoji is an answer
