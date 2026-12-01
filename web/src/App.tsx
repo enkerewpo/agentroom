@@ -1,6 +1,7 @@
 import { Children, Fragment, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import remarkCjkFriendly from "remark-cjk-friendly"   // lets **粗体** end next to Chinese punctuation, e.g. **驾驶（船）**检定
 import remarkBreaks from "remark-breaks"
 import rehypeHighlight from "rehype-highlight"
 import remarkMath from "remark-math"
@@ -169,7 +170,7 @@ function Text({ text }: { text: string }) {
   return (
     <div className="msg-text prose prose-neutral max-w-none dark:prose-invert prose-pre:bg-muted prose-pre:text-foreground prose-code:before:content-none prose-code:after:content-none prose-headings:font-semibold prose-headings:tracking-tight">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkBreaks, remarkMath]}
+        remarkPlugins={[remarkGfm, remarkCjkFriendly, remarkBreaks, remarkMath]}
         rehypePlugins={[rehypeKatex, glueMathPunct, rehypeHighlight]}
         components={{
           p: ({ children }) => <p>{mentions(children)}</p>,
@@ -224,7 +225,7 @@ function SystemLine({ text }: { text: string }) {
     <div className="flex items-center gap-3 py-3 text-xs text-muted-foreground">
       <span className="h-px flex-1 bg-border" />
       <div className="max-w-[80%] text-center [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_p]:my-0.5 [&_strong]:text-sm [&_strong]:text-foreground">
-        <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>{text}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly, remarkBreaks]}>{text}</ReactMarkdown>
       </div>
       <span className="h-px flex-1 bg-border" />
     </div>
