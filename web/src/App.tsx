@@ -114,13 +114,13 @@ function Viewer({ src, onClose }: { src: string; onClose: () => void }) {
   )
 }
 
-function Zoom({ src }: { src: string }) {
+function Zoom({ src, fill }: { src: string; fill?: boolean }) {
   const [open, setOpen] = useState(false)
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <button className="block overflow-hidden rounded-xl border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <img src={thumbOf(src)} alt="图片" loading="lazy" className="max-h-72 max-w-full object-cover transition-transform duration-300 hover:scale-[1.015] motion-reduce:transition-none" />
+        <button className={`block overflow-hidden rounded-xl border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring ${fill ? "w-full" : ""}`}>
+          <img src={thumbOf(src)} alt="图片" loading="lazy" className={`${fill ? "w-full" : "max-h-72 max-w-full"} object-cover transition-transform duration-300 hover:scale-[1.015] motion-reduce:transition-none`} />
         </button>
       </DialogTrigger>
       <DialogContent showCloseButton={false} className="fixed inset-0 top-0 left-0 h-dvh w-screen max-w-none translate-x-0 translate-y-0 rounded-none border-0 bg-transparent p-0 shadow-none ring-0 sm:max-w-none">
@@ -596,7 +596,7 @@ function BoardView({ board, onEdit }: { board: Board; onEdit: () => void }) {
   const empty = !board.title && !board.text && !board.image
   return (
     <div className="flex flex-col gap-3">
-      {board.image && <Zoom src={board.image} />}
+      {board.image && <Zoom src={board.image} fill />}
       {board.title && <h2 className="text-lg font-semibold leading-snug">{board.title}</h2>}
       {board.text && <Text text={board.text} />}
       {empty && <p className="text-sm text-muted-foreground">看板是空的。可以放一张图、一个标题和一段说明，所有成员都能更新，也可以发 <code>/看板 标题｜说明</code>。</p>}
