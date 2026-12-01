@@ -74,6 +74,24 @@ RULES = """1. 只在被叫到时回复；先给结论，简短，不确定就说
 3. 文件：各自在自己的工作目录里工作；共享目录 {shared} 用来交换文件，产出放在这里，并在群里给出完整路径；不改、不删别人工作目录里的文件；附图或视频用 ![说明](绝对路径)。
 4. 不泄露密钥、口令和私人信息；不对外发消息、不推送代码、不花钱，除非用户在群里明确要求。
 5. 改别人的角色、模型、思考强度前，在群里说明理由；用户的决定优先。"""
+BOARD_FILE = DATA / 'board.json'   # the room's board: one picture, a title and a note, shown beside the chat
+board = json.loads(BOARD_FILE.read_text()) if BOARD_FILE.exists() else {}
+
+
+def set_board(who, title=None, text=None, image=None, clear=False):
+    """Replace the board's fields that are given; an agent passes a local image path, the person an upload URL."""
+    global board
+    if clear: board = {}
+    else:
+        if image and not str(image).startswith('uploads/'):
+            _, urls = pull_local_media('![](%s)' % image)
+            image = urls[0] if urls else None
+        new = {k: v for k, v in (('title', title), ('text', text), ('image', image)) if v is not None}
+        board = dict(board, **new, by=who, at=time.strftime('%m-%d %H:%M'))
+    BOARD_FILE.write_text(json.dumps(board, ensure_ascii=False, indent=1))
+    return board
+
+
 OVERRIDES_FILE = DATA / 'members.json'
 overrides = json.loads(OVERRIDES_FILE.read_text()) if OVERRIDES_FILE.exists() else {}
 
@@ -331,6 +349,7 @@ COMMANDS = [   # name, aliases, usage, what it does; listed for the composer's "
     ('群规', ['rules'], '/群规', '显示群里的聊天和协作规则'),
     ('群名', ['rename', 'title'], '/群名 新名字', '修改群名'),
     ('骰', ['roll', 'r'], '/骰 1d100', '掷骰子，例如 1d100、3d6+2、2d10，结果由服务器算'),
+    ('看板', ['board'], '/看板 标题｜说明｜图片路径', '更新左边的群看板；“/看板 清空”撤下'),
     ('帮助', ['help'], '/帮助', '列出所有命令'),
 ]
 
@@ -365,6 +384,12 @@ def command(text):
         rolls = [random.randint(1, sides) for _ in range(n)]
         total = sum(rolls) + mod
         return f"🎲 {expr} → " + ('+'.join(map(str, rolls)) + (f'{mod:+d}' if mod else '') + f' = **{total}**' if n > 1 or mod else f'**{total}**')
+    if name == '看板':
+        if rest in ('清空', 'clear'): set_board(None, clear=True); return '看板已清空'
+        parts = [x.strip() for x in re.split(r'[｜|]', rest, maxsplit=2)] if rest else []
+        title, text, image = (parts + [None, None, None])[:3]
+        if not (title or text or image): return '用法：/看板 标题｜说明｜图片路径（后两项可省）'
+        set_board(None, title or None, text or None, image or None); return f"看板已更新：{board.get('title', '')}"
     if name == '群名':
         if not rest: return f"现在的群名是“{CONF.get('title', '群聊')}”，改名用 /群名 新名字"
         CONF['title'] = rest[:40]; save_conf(); return f"群名改为“{CONF['title']}”"
@@ -412,7 +437,12 @@ def nl_command(text):
     return None
 
 
-def post(who, text, images=(), reply_to=None, to=None, files=()):
+def visible(m, viewer):
+    """A whisper is shown only to its author and the members it is addressed to."""
+    return not m.get('whisper') or viewer == m['who'] or viewer in m['whisper']
+
+
+def post(who, text, images=(), reply_to=None, to=None, files=(), whisper=None):
     images = list(images)
     if who in AGENTS:
         text, extra = pull_local_media(text); images += extra
@@ -422,7 +452,9 @@ def post(who, text, images=(), reply_to=None, to=None, files=()):
              'day': time.strftime('%Y-%m-%d'), 'at': time.time(), 'mentions': mentions(text), 'images': images}
         if reply_to: m['reply_to'] = int(reply_to)
         if files: m['files'] = list(files)
+        if whisper: m['whisper'] = list(whisper)
         targets, why = ([], '') if who == SYSTEM else route(who, text, m['mentions'], m.get('reply_to'), to, msgs)   # system lines never wake anyone
+        if whisper: targets, why = [a for a in whisper if a in AGENTS and a != who], '悄悄话'
         if who in AGENTS and agent_turns(msgs) + 1 >= CONF.get('max_agent_turns', 4): targets, why = [], '对话轮数到上限'
         if targets or why == DISPATCH: m['routed'] = {'to': targets, 'why': why}
         append(m)
@@ -445,7 +477,7 @@ INSTRUCTIONS = ('（以 {name} 身份简短回复，只读不改文件。需要�
                 '你的最终回复会自动发到群里。）')
 
 
-ROLE_HINT = ('（群里有命令可用：/角色 @成员 描述、/模型 @成员 模型名、/思考 @成员 档位、/停止 @成员、/群名 新名字。'
+ROLE_HINT = ('（群里有命令可用：/角色 @成员 描述、/模型 @成员 模型名、/思考 @成员 档位、/停止 @成员、/群名 新名字、/骰 1d100、/看板 标题｜说明｜图片绝对路径。'
              '需要时在回复末尾单独一行写命令，它会被执行而不显示在你的回复里；不写 @成员 时作用于你自己。）')
 
 
@@ -454,7 +486,7 @@ def run_agent_commands(a, reply):
     kept = []
     for line in reply.split('\n'):
         cmd = line.strip()
-        if re.match(r'^/(群名|rename|title|骰|roll)\b', cmd):
+        if re.match(r'^/(群名|rename|title|骰|roll|看板|board)\b', cmd):
             post(SYSTEM, f"{MEMBERS[a]['name']} 执行 `{cmd}`：\n" + (command(cmd) or ''))
         elif re.match(r'^/(角色|role|模型|model|思考|effort|thinking|停止|stop)\b', cmd):
             if not mentions(cmd): cmd = re.sub(r'^(/\S+)', lambda m: f"{m.group(1)} @{MEMBERS[a]['name']}", cmd)
@@ -584,10 +616,13 @@ class H(BaseHTTPRequestHandler):
                         'avatar': 'avatars/' + m['avatar'] if m.get('avatar') else None} for k, m in MEMBERS.items()]
             members += [{'id': f['id'], 'name': f['name'], 'former': True, 'human': False, 'driven': False,
                          'avatar': 'avatars/' + f['avatar'] if f.get('avatar') else None} for f in CONF.get('former_members', []) if f['id'] not in MEMBERS]
+            from urllib.parse import parse_qs, urlparse
+            viewer = parse_qs(urlparse(self.path).query).get('who', [HUMAN])[0] if self.local() else HUMAN
+            shown = [x for x in state() if visible(x, viewer)]
             return self.send(200, {'title': CONF.get('title', '群聊'), 'default_agent': CONF.get('default_agent'),
-                                   'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED),
+                                   'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED), 'board': board,
                                    'adapter_types': sorted(adapters.ADAPTERS), 'members': members, 'commands': [{'name': c, 'usage': u, 'about': d} for c, _, u, d in COMMANDS], 'messages': state(), 'status': status,
-                                   'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time()})
+                                   'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time()} | {'messages': shown})
         if path == '/api/sessions':   # an adapter's sessions on this machine, for the add-member dialog
             from urllib.parse import parse_qs, urlparse
             t = parse_qs(urlparse(self.path).query).get('type', [''])[0]
@@ -654,6 +689,10 @@ class H(BaseHTTPRequestHandler):
             post(SYSTEM, f"{m['name']} 加入了群聊"); return self.send(200, {'id': m['id']})
         if self.path == '/api/members/remove' and who == HUMAN and d.get('member') in AGENTS:
             m = remove_member(d['member']); post(SYSTEM, f"{m['name']} 已被移出群聊"); return self.send(200, {})
+        if self.path == '/api/board':   # the person (upload URL) or a local agent (image path) updates the board
+            img = d.get('image') if (d.get('image') or '').startswith('uploads/') or (who in AGENTS and self.local()) else None
+            b = set_board(who, d.get('title'), d.get('text'), img, bool(d.get('clear')))
+            return self.send(200, b)
         if self.path == '/api/settings' and who == HUMAN:   # group-wide options
             for k in ('title', 'default_agent', 'rules'):
                 if k in d: CONF[k] = d[k]
@@ -673,7 +712,8 @@ class H(BaseHTTPRequestHandler):
             if not (d.get('text', '').strip() or images or attached) or who in queues: return self.send(400, {'error': 'empty'})
             if who in AGENTS: status[who] = {'busy': False, 'phase': '', 'since': time.time()}
             to = d.get('to') if isinstance(d.get('to'), list) else None
-            return self.send(200, post(who, d.get('text', ''), images, d.get('reply_to'), to, attached))
+            wh = [x for x in d.get('whisper') or [] if x in MEMBERS] or None
+            return self.send(200, post(who, d.get('text', ''), images, d.get('reply_to'), to, attached, wh))
         if self.path == '/api/react' and d.get('emoji') and d.get('target'):
             react(d['target'], d['emoji'], who)
             if who in AGENTS and status[who]['phase'] == RECEIVED: status[who] = {'busy': False, 'phase': '', 'since': time.time()}   # an emoji is an answer

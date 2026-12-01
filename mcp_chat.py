@@ -38,7 +38,7 @@ def tools():
 
 def call(name, a):
     if name == 'read_messages':
-        st = api('/api/state')
+        st = api('/api/state?who=' + WHO)
         names = {m['id']: m['name'] for m in st['members']}
         def extra(m):
             s = '  [附件 %d 个]' % len(m['images']) if m.get('images') else ''

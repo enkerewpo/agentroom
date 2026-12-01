@@ -16,13 +16,14 @@ import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 
-type Msg = { id: number; who: string; text: string; ts: string; day?: string; mentions?: string[]; images?: string[]; reply_to?: number; files?: FileRef[]; routed?: { to: string[]; why: string }; reactions: Record<string, string[]> }
+type Msg = { id: number; who: string; text: string; ts: string; day?: string; mentions?: string[]; images?: string[]; reply_to?: number; files?: FileRef[]; routed?: { to: string[]; why: string }; whisper?: string[]; reactions: Record<string, string[]> }
 type Member = { id: string; name: string; human: boolean; driven: boolean; avatar: string | null; former?: boolean
   adapter?: string | null; role?: string | null; model?: string | null; effort?: string | null; models?: string[]; efforts?: string[]
   session?: string | null; keywords?: string[]; online?: boolean }
 type Command = { name: string; usage: string; about: string }
 type FileRef = { url: string; name: string; size: number }
 type Group = { title: string; default_agent?: string; rules: string; shared_dir: string; adapter_types: string[] }
+type Board = { title?: string; text?: string; image?: string; by?: string; at?: string }
 type Status = { busy: boolean; phase: string; since: number }
 type Act = { ts: string; text: string }
 
@@ -235,6 +236,7 @@ const Row = memo(function Row({ m, compact, fresh, quote }: { m: Msg; compact: b
             <span className="text-[15px] font-semibold">{name(m.who)}</span>
             <span className="text-xs tabular-nums text-muted-foreground">{m.ts}</span>
             <span className="text-xs tabular-nums text-muted-foreground/60">#{m.id}</span>
+            {m.whisper && <span className="rounded-full bg-brand/10 px-2 text-xs text-brand">悄悄话给 {m.whisper.map(name).join("、")}</span>}
           </div>
         )}
         {quote && <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-muted-foreground"><CornerUpLeft className="size-3 shrink-0" />{quote}</p>}
@@ -589,6 +591,46 @@ function SettingsDialog({ group, agents, onClose }: { group: Group; agents: stri
   )
 }
 
+// The room's board: one picture with a title and a note, beside the chat. Members and agents replace it with /看板.
+function BoardView({ board, onEdit }: { board: Board; onEdit: () => void }) {
+  const empty = !board.title && !board.text && !board.image
+  return (
+    <div className="flex flex-col gap-3">
+      {board.image && <Zoom src={board.image} />}
+      {board.title && <h2 className="text-lg font-semibold leading-snug">{board.title}</h2>}
+      {board.text && <Text text={board.text} />}
+      {empty && <p className="text-sm text-muted-foreground">看板是空的。放一张图、一个标题和几句说明：论文要点、有意思的图，跑团时的当前场景。也可以发 <code>/看板 标题｜说明</code>。</p>}
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        {board.by && <span>{name(board.by)} 更新 · {board.at}</span>}
+        <button onClick={onEdit} className="ml-auto rounded-full border px-2.5 py-0.5 hover:bg-accent">编辑看板</button>
+      </div>
+    </div>
+  )
+}
+
+function BoardDialog({ board, onClose }: { board: Board; onClose: () => void }) {
+  const [title, setTitle] = useState(board.title ?? ""), [text, setText] = useState(board.text ?? ""), [image, setImage] = useState(board.image ?? ""), [err, setErr] = useState("")
+  const upload = (f: File) => fetch("api/upload", { method: "POST", headers: { "Content-Type": f.type }, body: f }).then((r) => r.json()).then((j) => setImage(j.url)).catch(() => setErr("图片上传失败"))
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
+      <DialogContent className="max-w-lg sm:max-w-lg">
+        <DialogTitle>编辑看板</DialogTitle>
+        <label className="relative block cursor-pointer overflow-hidden rounded-xl border bg-muted">
+          {image ? <img src={image} alt="看板图片" className="max-h-56 w-full object-cover" /> : <span className="grid h-32 place-items-center text-sm text-muted-foreground">点击上传图片</span>}
+          <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">标题<input value={title} onChange={(e) => setTitle(e.target.value)} className={FIELD} /></label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">说明（支持 Markdown）<textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} className={FIELD} /></label>
+        {err && <p className="text-xs text-destructive">{err}</p>}
+        <div className="flex gap-2">
+          <Button variant="ghost" className="text-muted-foreground" onClick={() => api("api/board", { clear: true }).then(onClose)}>清空</Button>
+          <Button className="ml-auto bg-brand text-brand-foreground hover:bg-brand/90" onClick={() => api("api/board", { title, text, image: image || undefined }).then(onClose).catch((e) => setErr(String(e.message || e)))}>保存</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function Login({ title, onDone }: { title: string; onDone: () => void }) {
   const [pin, setPin] = useState("")
   const [err, setErr] = useState("")
@@ -638,6 +680,9 @@ export default function App() {
   const [settings, setSettings] = useState(false)
   const [showMembers, setShowMembers] = useState(false)   // phones: the member list opens as a dialog
   const [dragging, setDragging] = useState(false)
+  const [board, setBoard] = useState<Board>({})
+  const [editBoard, setEditBoard] = useState(false)
+  const [showBoard, setShowBoard] = useState(false)   // phones and narrow screens: the board opens as a dialog
   // Files dragged anywhere onto the page go to the composer; a counter tracks enter/leave across child elements.
   useEffect(() => {
     let depth = 0
@@ -666,6 +711,7 @@ export default function App() {
       MEMBERS = Object.fromEntries(r.members.map((m: Member) => [m.id, m]))
       HUMAN = r.members.find((m: Member) => m.human)?.id ?? ""
       COMMANDS = r.commands ?? []
+      setBoard((b) => (JSON.stringify(b) === JSON.stringify(r.board ?? {}) ? b : r.board ?? {}))
       setTitle(r.title); document.title = r.title
       setGroup((g) => (g.title === r.title && g.rules === r.rules && g.default_agent === r.default_agent ? g
         : { title: r.title, default_agent: r.default_agent, rules: r.rules, shared_dir: r.shared_dir, adapter_types: r.adapter_types ?? [] }))
@@ -722,6 +768,11 @@ export default function App() {
   return (
     <TooltipProvider delayDuration={300}>
       <div className="fixed inset-x-0 flex bg-background" style={{ top: vp?.top ?? 0, height: vp ? vp.h : "100dvh" }}>
+      {/* Wide screens: the board stays on the left. */}
+      <aside className="hidden w-80 shrink-0 flex-col border-r bg-muted/30 xl:flex">
+        <div className="shrink-0 border-b pt-[env(safe-area-inset-top)]"><div className="flex h-14 items-center px-4 text-[15px] font-semibold">看板</div></div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-4"><BoardView board={board} onEdit={() => setEditBoard(true)} /></div>
+      </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="shrink-0 border-b bg-background/85 pt-[env(safe-area-inset-top)] backdrop-blur-md">
           <div className={`${BAR} flex h-14 items-center gap-2`}>
@@ -743,6 +794,12 @@ export default function App() {
             <Button variant="ghost" size="icon" aria-label="群设置" className="size-9 rounded-full text-muted-foreground" onClick={() => setSettings(true)}><Settings className="size-[18px]" /></Button>
           </div>
         </header>
+        {(board.title || board.image) && (
+          <button onClick={() => setShowBoard(true)} className="flex shrink-0 items-center gap-3 border-b bg-muted/40 px-4 py-2 text-left xl:hidden">
+            {board.image && <img src={`${board.image}?thumb`} alt="" className="size-10 shrink-0 rounded-lg object-cover" />}
+            <span className="min-w-0"><span className="block truncate text-sm font-medium">{board.title || "看板"}</span>
+              {board.text && <span className="block truncate text-xs text-muted-foreground">{board.text.replace(/[#*`>\n]/g, " ")}</span>}</span>
+          </button>)}
 
         <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div ref={content} className={`${FRAME} pt-1 pb-4`}>
@@ -783,6 +840,13 @@ export default function App() {
         <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-background/70 backdrop-blur-sm">
           <div className="rounded-2xl border-2 border-dashed border-brand/50 bg-card px-10 py-8 text-center"><FileText className="mx-auto mb-2 size-8 text-brand" /><p className="text-sm">松开发送文件</p></div>
         </div>)}
+      {showBoard && (
+        <Dialog open onOpenChange={setShowBoard}>
+          <DialogContent className="max-h-[85dvh] max-w-lg overflow-y-auto sm:max-w-lg"><DialogTitle className="sr-only">看板</DialogTitle>
+            <BoardView board={board} onEdit={() => { setShowBoard(false); setEditBoard(true) }} />
+          </DialogContent>
+        </Dialog>)}
+      {editBoard && <BoardDialog board={board} onClose={() => setEditBoard(false)} />}
       {adding && <AddMemberDialog types={group.adapter_types} onClose={() => setAdding(false)} />}
       {settings && <SettingsDialog group={group} agents={agents} onClose={() => setSettings(false)} />}
     </TooltipProvider>
