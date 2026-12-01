@@ -599,7 +599,7 @@ function BoardView({ board, onEdit }: { board: Board; onEdit: () => void }) {
       {board.image && <Zoom src={board.image} />}
       {board.title && <h2 className="text-lg font-semibold leading-snug">{board.title}</h2>}
       {board.text && <Text text={board.text} />}
-      {empty && <p className="text-sm text-muted-foreground">看板是空的。放一张图、一个标题和几句说明：论文要点、有意思的图，跑团时的当前场景。也可以发 <code>/看板 标题｜说明</code>。</p>}
+      {empty && <p className="text-sm text-muted-foreground">看板是空的。可以放一张图、一个标题和一段说明，所有成员都能更新，也可以发 <code>/看板 标题｜说明</code>。</p>}
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         {board.by && <span>{name(board.by)} 更新 · {board.at}</span>}
         <button onClick={onEdit} className="ml-auto rounded-full border px-2.5 py-0.5 hover:bg-accent">编辑看板</button>
