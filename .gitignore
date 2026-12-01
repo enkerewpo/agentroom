@@ -1,0 +1,10 @@
+# Private: members, avatars, PIN, chat log, uploads and deployment details never enter the repository.
+config.json
+config.json.*
+data/
+tunnel.sh
+web/node_modules/
+web/dist/
+__pycache__/
+*.pyc
+.DS_Store

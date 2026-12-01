@@ -1,0 +1,585 @@
+import { Children, Fragment, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react"
+import ReactMarkdown from "react-markdown"
+import remarkGfm from "remark-gfm"
+import remarkBreaks from "remark-breaks"
+import rehypeHighlight from "rehype-highlight"
+import remarkMath from "remark-math"
+import rehypeKatex from "rehype-katex"
+import "katex/dist/katex.min.css"
+import { ArrowUp, ChevronDown, CornerUpLeft, LoaderCircle, Paperclip, SmilePlus, Square, X } from "lucide-react"
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
+import { Button } from "@/components/ui/button"
+import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Textarea } from "@/components/ui/textarea"
+import { Input } from "@/components/ui/input"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+
+type Msg = { id: number; who: string; text: string; ts: string; day?: string; mentions?: string[]; images?: string[]; reply_to?: number; reactions: Record<string, string[]> }
+type Member = { id: string; name: string; human: boolean; driven: boolean; avatar: string | null }
+type Status = { busy: boolean; phase: string; since: number }
+type Act = { ts: string; text: string }
+
+// Filled from /api/state before the first message renders; members do not change while the page is open.
+let MEMBERS: Record<string, Member> = {}
+let HUMAN = ""
+const EMOJIS = ["👍", "✅", "👀", "❤️", "🤔", "🎉"]
+const name = (who: string) => MEMBERS[who]?.name ?? who
+// Uploaded images have a small server-made version for the list; remote images are used as they are.
+const thumbOf = (u: string) => (u.startsWith("uploads/") ? `${u}?thumb` : u)
+const isVideo = (u: string) => /\.(mp4|webm|mov)$/i.test(u)
+const minutes = (ts: string) => { const [h, m] = ts.split(":").map(Number); return h * 60 + m }
+// Shared horizontal frame: header, messages and composer line up on every screen width.
+const FRAME = "mx-auto w-full max-w-3xl px-4 sm:px-6"
+
+function Face({ id, className = "size-9" }: { id: string; className?: string }) {
+  const m = MEMBERS[id]
+  return (
+    <Avatar className={className}>
+      {m?.avatar && <AvatarImage src={m.avatar} alt={m.name} className="object-cover" />}
+      <AvatarFallback className="bg-muted text-xs font-medium text-muted-foreground">{(m?.name ?? id).slice(0, 1).toUpperCase()}</AvatarFallback>
+    </Avatar>
+  )
+}
+
+// Highlight @mentions inside plain text nodes; code spans and blocks are left untouched.
+function mentions(children: ReactNode): ReactNode {
+  const words = Object.values(MEMBERS).flatMap((m) => [m.id, m.name]).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  if (!words.length) return children
+  const re = new RegExp(`(@(?:${words.join("|")}))`, "gi")
+  return Children.map(children, (c) => {
+    if (typeof c !== "string") return isValidElement(c) ? c : c
+    return c.split(re).map((p, i) => (i % 2 ? <span key={i} className="font-medium text-brand">{p}</span> : <Fragment key={i}>{p}</Fragment>))
+  })
+}
+
+// Full-screen image viewer with its own pinch, drag, double-tap and wheel zoom; the page itself never zooms.
+function Viewer({ src, onClose }: { src: string; onClose: () => void }) {
+  const [t, setT] = useState({ s: 1, x: 0, y: 0 })
+  const pts = useRef(new Map<number, { x: number; y: number }>())
+  const start = useRef<{ t: typeof t; d: number; cx: number; cy: number } | null>(null)
+  const lastTap = useRef(0)
+  const moved = useRef(false)
+  const clamp = (s: number) => Math.min(6, Math.max(1, s))
+  const begin = () => {
+    const p = [...pts.current.values()]
+    const cx = p.reduce((a, q) => a + q.x, 0) / p.length, cy = p.reduce((a, q) => a + q.y, 0) / p.length
+    start.current = { t, d: p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0, cx, cy }
+  }
+  return (
+    <div className="fixed inset-0 z-50 touch-none bg-black/92 select-none" onWheel={(e) => setT((v) => {
+      const s = clamp(v.s * Math.exp(-e.deltaY / 300)); return s === 1 ? { s, x: 0, y: 0 } : { ...v, s } })}
+      onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved.current = false; begin() }}
+      onPointerMove={(e) => {
+        if (!pts.current.has(e.pointerId) || !start.current) return
+        pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        const p = [...pts.current.values()], st = start.current
+        const cx = p.reduce((a, q) => a + q.x, 0) / p.length, cy = p.reduce((a, q) => a + q.y, 0) / p.length
+        if (Math.hypot(cx - st.cx, cy - st.cy) > 4) moved.current = true
+        const s = p.length > 1 && st.d ? clamp(st.t.s * Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) / st.d) : st.t.s
+        if (p.length > 1) moved.current = true
+        setT(s === 1 && p.length > 1 ? { s, x: 0, y: 0 } : { s, x: st.t.x + cx - st.cx, y: st.t.y + cy - st.cy })
+      }}
+      onPointerUp={(e) => {
+        pts.current.delete(e.pointerId)
+        if (pts.current.size) { begin(); return }
+        start.current = null
+        setT((v) => (v.s === 1 ? { s: 1, x: 0, y: 0 } : v))
+        if (moved.current) return
+        const now = Date.now()
+        if (now - lastTap.current < 300) { setT((v) => (v.s > 1 ? { s: 1, x: 0, y: 0 } : { s: 2.5, x: 0, y: 0 })); lastTap.current = 0 }
+        else { lastTap.current = now; setTimeout(() => { if (lastTap.current === now && t.s === 1) onClose() }, 300) }
+      }}
+      onPointerCancel={(e) => { pts.current.delete(e.pointerId); start.current = null }}>
+      {/* The thumbnail shows at once; the full image (often several MB) covers it when it has loaded. */}
+      <div className="absolute inset-0 will-change-transform"
+        style={{ transform: `translate(${t.x}px, ${t.y}px) scale(${t.s})`, transition: start.current ? "none" : "transform 200ms ease-out" }}>
+        <img src={thumbOf(src)} alt="" draggable={false} className="absolute inset-0 size-full object-contain" />
+        <img src={src} alt="图片" draggable={false} className="absolute inset-0 size-full object-contain" />
+      </div>
+      <button aria-label="关闭" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => { e.stopPropagation(); onClose() }}
+        className="absolute top-[max(env(safe-area-inset-top),0.75rem)] right-3 grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur"><X className="size-5" /></button>
+    </div>
+  )
+}
+
+function Zoom({ src }: { src: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <button className="block overflow-hidden rounded-xl border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <img src={thumbOf(src)} alt="图片" loading="lazy" className="max-h-72 max-w-full object-cover transition-transform duration-300 hover:scale-[1.015] motion-reduce:transition-none" />
+        </button>
+      </DialogTrigger>
+      <DialogContent showCloseButton={false} className="fixed inset-0 top-0 left-0 h-dvh w-screen max-w-none translate-x-0 translate-y-0 rounded-none border-0 bg-transparent p-0 shadow-none ring-0 sm:max-w-none">
+        <DialogTitle className="sr-only">查看图片</DialogTitle>
+        <Viewer src={src} onClose={() => setOpen(false)} />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function Media({ urls }: { urls: string[] }) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {urls.map((u) => u.replace(/^\//, "")).map((u) => isVideo(u)
+        // #t=0.1 makes iOS draw the first frame as a poster; the video itself loads only when played.
+        ? <video key={u} src={`${u}#t=0.1`} controls playsInline preload="metadata" className="max-h-80 w-full max-w-md rounded-xl border bg-black" />
+        : <Zoom key={u} src={u} />)}
+    </div>
+  )
+}
+
+type HNode = { type: string; tagName?: string; value?: string; properties?: { className?: string[] }; children?: HNode[] }
+const PUNCT = /^[，。；：、）！？”,.;:)!?]+/
+// Put the punctuation right after an inline formula into the formula's last unbreakable box, so a comma never
+// starts a line; the formula can still wrap at its own break points before that box.
+function glueMathPunct() {
+  const lastBase = (n: HNode): HNode | undefined => {
+    const html = n.children?.find((c) => c.properties?.className?.includes("katex-html"))
+    return html?.children?.filter((c) => c.properties?.className?.includes("base")).at(-1)
+  }
+  const visit = (node: HNode) => {
+    node.children?.forEach((c, i) => {
+      const next = node.children![i + 1]
+      const m = next?.type === "text" && next.value ? next.value.match(PUNCT) : null
+      const base = c.type === "element" && c.properties?.className?.includes("katex") ? lastBase(c) : undefined
+      if (m && base) {
+        base.children!.push({ type: "element", tagName: "span", properties: { className: ["math-punct"] }, children: [{ type: "text", value: m[0] }] })
+        next!.value = next!.value!.slice(m[0].length)
+      } else visit(c)
+    })
+  }
+  return (tree: HNode) => visit(tree)
+}
+
+function Text({ text }: { text: string }) {
+  return (
+    <div className="msg-text prose prose-neutral max-w-none dark:prose-invert prose-pre:bg-muted prose-pre:text-foreground prose-code:before:content-none prose-code:after:content-none prose-headings:font-semibold prose-headings:tracking-tight">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkBreaks, remarkMath]}
+        rehypePlugins={[rehypeKatex, glueMathPunct, rehypeHighlight]}
+        components={{
+          p: ({ children }) => <p>{mentions(children)}</p>,
+          li: ({ children }) => <li>{mentions(children)}</li>,
+          a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
+          img: ({ src }) => (typeof src === "string" ? <span className="not-prose my-1 inline-block"><Zoom src={src} /></span> : null),
+        }}
+      >{text}</ReactMarkdown>
+    </div>
+  )
+}
+
+// The composer registers itself here, so a row's reply button can set what the next message answers.
+let startReply: (m: Msg) => void = () => {}
+
+const react = (target: number, emoji: string) =>
+  fetch("api/react", { method: "POST", body: JSON.stringify({ who: HUMAN, target, emoji }) })
+
+function Divider({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 py-3 text-xs text-muted-foreground">
+      <span className="h-px flex-1 bg-border" />{children}<span className="h-px flex-1 bg-border" />
+    </div>
+  )
+}
+
+// One message. Polling keeps unchanged messages as the same objects, so memo skips them.
+// A compact row continues the previous sender's turn: no avatar or name, time shown on hover.
+const Row = memo(function Row({ m, compact, fresh, quote }: { m: Msg; compact: boolean; fresh: boolean; quote?: string }) {
+  if (!MEMBERS[m.who]) return <Divider>{m.text}</Divider>
+  return (
+    <div className={`group relative flex gap-2.5 sm:gap-3 ${compact ? "mt-0.5" : "mt-5"} ${fresh ? "msg-in" : ""}`}>
+      <div className="w-8 shrink-0 sm:w-9">
+        {compact
+          ? <span className="block pt-1 text-right text-[10px] tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">{m.ts}</span>
+          : <Face id={m.who} className="size-8 sm:size-9" />}
+      </div>
+      {/* Right padding keeps the emoji button off the text, also on rows without a name line. */}
+      <div className="min-w-0 flex-1 pr-7">
+        {!compact && (
+          <div className="flex items-baseline gap-2">
+            <span className="text-sm font-medium">{name(m.who)}</span>
+            <span className="text-xs tabular-nums text-muted-foreground">{m.ts}</span>
+            <span className="text-xs tabular-nums text-muted-foreground/60">#{m.id}</span>
+          </div>
+        )}
+        {quote && <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-muted-foreground"><CornerUpLeft className="size-3 shrink-0" />{quote}</p>}
+        {m.text && <Text text={m.text} />}
+        {!!m.images?.length && <Media urls={m.images} />}
+        {Object.keys(m.reactions).length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {Object.entries(m.reactions).map(([e, who]) => (
+              <Tooltip key={e}>
+                <TooltipTrigger asChild>
+                  <button onClick={() => react(m.id, e)}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors ${who.includes(HUMAN) ? "border-brand/35 bg-brand/10" : "bg-card hover:bg-accent"}`}>
+                    <span className="text-sm leading-none">{e}</span><span className="text-muted-foreground">{who.map(name).join("、")}</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>{who.map(name).join("、")} 回应了 {e}</TooltipContent>
+              </Tooltip>
+            ))}
+          </div>
+        )}
+      </div>
+      <Button variant="ghost" size="icon" aria-label="回复这条" onClick={() => startReply(m)}
+        className="absolute top-0 right-7 size-7 rounded-full text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden">
+        <CornerUpLeft className="size-4" />
+      </Button>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label="添加表情回应"
+            className="absolute top-0 right-0 size-7 rounded-full text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-40">
+            <SmilePlus className="size-4" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="flex w-auto gap-0.5 rounded-full p-1">
+          {EMOJIS.map((e) => (
+            <Button key={e} variant="ghost" size="icon" className="size-8 rounded-full text-lg" onClick={() => react(m.id, e)}>{e}</Button>
+          ))}
+        </PopoverContent>
+      </Popover>
+    </div>
+  )
+})
+
+// One line above the input, like Discord's typing indicator: who is working and on what, no avatars.
+// The strip keeps its height when empty so the list does not jump as agents start and stop.
+function Typing({ busy, status, activity }: { busy: string[]; status: Record<string, Status>; activity: Record<string, Act[]> }) {
+  const one = busy.length === 1 ? busy[0] : null
+  const act = one ? (activity[one] ?? []).at(-1)?.text : undefined
+  return (
+    <div className="flex h-6 items-center gap-1.5 px-1 text-xs text-muted-foreground" aria-live="polite">
+      {busy.length > 0 && <>
+        <span className="flex shrink-0 gap-0.5 text-brand">{[0, 1, 2].map((i) => <span key={i} className="typing-dot size-1 rounded-full bg-current" style={{ animationDelay: `${i * 0.18}s` }} />)}</span>
+        <span className="truncate">
+          {one
+            ? <><b className="font-medium text-foreground/80">{name(one)}</b> {status[one]?.phase || "处理中"}{act && <span className="font-mono opacity-80"> · {act}</span>}</>
+            : <><b className="font-medium text-foreground/80">{busy.map(name).join("、")}</b> 正在处理</>}
+        </span>
+      </>}
+    </div>
+  )
+}
+
+type Pending = { key: string; preview: string; video: boolean; url?: string }
+
+// The input box keeps its own state, so typing re-renders only this component, not the message list.
+const Composer = memo(function Composer({ agents }: { agents: string[] }) {
+  const [text, setText] = useState("")
+  const [mention, setMention] = useState<string | null>(null)
+  const [pending, setPending] = useState<Pending[]>([])
+  const [error, setError] = useState("")
+  const [reply, setReply] = useState<Msg | null>(null)
+  const [quiet, setQuiet] = useState(false)   // "只发群里": post without asking any agent
+  const [route, setRoute] = useState<{ to: string[]; why: string }>({ to: [], why: "" })
+  const fileInput = useRef<HTMLInputElement>(null)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const uploading = pending.some((p) => !p.url)
+  useEffect(() => { startReply = (m) => { setReply(m); box.current?.focus() } }, [])
+  // Ask the server who this message would go to, so the sender sees it before sending.
+  useEffect(() => {
+    if (!text.trim() && !reply) { setRoute({ to: [], why: "" }); return }
+    const t = setTimeout(() => {
+      fetch(`api/route?text=${encodeURIComponent(text)}${reply ? `&reply_to=${reply.id}` : ""}`).then((r) => r.json()).then(setRoute).catch(() => {})
+    }, 250)
+    return () => clearTimeout(t)
+  }, [text, reply])
+
+  const upload = (files: FileList | File[]) => {
+    for (const f of Array.from(files).filter((f) => /^(image|video)\//.test(f.type))) {
+      const key = crypto.randomUUID()
+      setPending((p) => [...p, { key, preview: URL.createObjectURL(f), video: f.type.startsWith("video/") }])
+      fetch("api/upload", { method: "POST", headers: { "Content-Type": f.type }, body: f })
+        .then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error); return j.url as string })
+        .then((url) => setPending((p) => p.map((x) => (x.key === key ? { ...x, url } : x))))
+        .catch((e) => { setError(`上传失败：${e.message || e}`); setPending((p) => p.filter((x) => x.key !== key)) })
+    }
+  }
+  const send = async () => {
+    const t = text.trim()
+    if ((!t && !pending.length) || uploading) return
+    const images = pending.map((p) => p.url!)
+    const body = { who: HUMAN, text: t, images, reply_to: reply?.id, ...(quiet ? { to: [] } : {}) }
+    setText(""); setPending([]); setError(""); setReply(null); setQuiet(false)
+    await fetch("api/send", { method: "POST", body: JSON.stringify(body) })
+  }
+  const pick = (id: string) => {
+    setText((t) => t.replace(/@\S*$/, "") + `@${name(id)} `)
+    setMention(null)
+    box.current?.focus()
+  }
+  const matches = mention === null ? [] : agents.filter((a) => name(a).toLowerCase().startsWith(mention.toLowerCase()))
+
+  return (
+    <Popover open={matches.length > 0} onOpenChange={(o) => { if (!o) setMention(null) }}>
+      <PopoverAnchor asChild>
+        <div className="rounded-2xl border bg-card shadow-[0_1px_2px_oklch(0_0_0/0.04),0_4px_16px_-8px_oklch(0_0_0/0.08)] transition-[border-color,box-shadow] focus-within:border-brand/40 focus-within:shadow-[0_0_0_3px_var(--ring)]">
+          {pending.length > 0 && (
+            <div className="flex gap-2 overflow-x-auto px-3 pt-3">
+              {pending.map((p) => (
+                <div key={p.key} className="relative shrink-0">
+                  {p.video
+                    ? <video src={p.preview} muted playsInline className="size-16 rounded-lg border object-cover" />
+                    : <img src={p.preview} alt="待发送" className="size-16 rounded-lg border object-cover" />}
+                  {!p.url && <span className="absolute inset-0 grid place-items-center rounded-lg bg-background/60"><LoaderCircle className="size-4 animate-spin" /></span>}
+                  <button aria-label="移除" onClick={() => setPending((x) => x.filter((y) => y.key !== p.key))}
+                    className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full border bg-card shadow-sm"><X className="size-3" /></button>
+                </div>
+              ))}
+            </div>
+          )}
+          {error && <p className="px-4 pt-2 text-xs text-destructive">{error}</p>}
+          {reply && (
+            <div className="flex items-center gap-1.5 px-3.5 pt-2 text-xs text-muted-foreground">
+              <CornerUpLeft className="size-3 shrink-0" />
+              <span className="truncate">回复 <b className="font-medium text-foreground/80">{name(reply.who)}</b>：{reply.text.slice(0, 60)}</span>
+              <button aria-label="取消回复" onClick={() => setReply(null)} className="ml-auto shrink-0"><X className="size-3.5" /></button>
+            </div>
+          )}
+          {(text.trim() || reply) && (
+            <div className="flex items-center gap-2 px-3.5 pt-2 text-xs text-muted-foreground">
+              <span className="truncate">
+                {quiet ? "只发到群里，不叫任何人" : route.to.length ? <>将交给 <b className="font-medium text-brand">{route.to.map(name).join("、")}</b>{route.why && ` · ${route.why}`}</> : (route.why ? `不叫任何人 · ${route.why}` : "不叫任何人")}
+              </span>
+              {route.to.length > 0 && (
+                <button onClick={() => setQuiet((q) => !q)} className="ml-auto shrink-0 rounded-full border px-2 py-0.5 hover:bg-accent">{quiet ? "改回自动" : "只发群里"}</button>
+              )}
+            </div>
+          )}
+          <div className="flex items-end gap-1 p-1.5">
+            <input ref={fileInput} type="file" accept="image/*,video/*" multiple hidden onChange={(e) => { if (e.target.files) upload(e.target.files); e.target.value = "" }} />
+            <Button variant="ghost" size="icon" aria-label="发送图片或视频" className="size-9 shrink-0 rounded-full text-muted-foreground" onClick={() => fileInput.current?.click()}>
+              <Paperclip className="size-[18px]" />
+            </Button>
+            <Textarea
+              ref={box}
+              value={text}
+              rows={1}
+              onPaste={(e) => { const fs = Array.from(e.clipboardData.files); if (fs.length) { e.preventDefault(); upload(fs) } }}
+              onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); upload(e.dataTransfer.files) } }}
+              onChange={(e) => {
+                setText(e.target.value)
+                const m = e.target.value.match(/(?:^|\s)@(\S*)$/)
+                setMention(m ? m[1] : null)
+              }}
+              onKeyDown={(e) => {
+                if (matches.length && (e.key === "Tab" || e.key === "Enter")) { e.preventDefault(); pick(matches[0]); return }
+                if (e.key === "Escape") { setMention(null); return }
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !("ontouchstart" in window)) { e.preventDefault(); send() }
+              }}
+              placeholder="发消息，@ 提及成员"
+              enterKeyHint="enter"
+              className="max-h-[min(8.5rem,30dvh)] min-h-9 resize-none overflow-y-auto border-0 bg-transparent px-1.5 py-1.5 text-base shadow-none focus-visible:ring-0 sm:max-h-52 sm:text-[15px] dark:bg-transparent"
+            />
+            <Button onClick={send} disabled={(!text.trim() && !pending.length) || uploading} aria-label="发送"
+              className="size-9 shrink-0 rounded-full bg-brand text-brand-foreground transition-[opacity,transform] hover:bg-brand/90 active:scale-95 disabled:opacity-25">
+              <ArrowUp className="size-[18px]" />
+            </Button>
+          </div>
+        </div>
+      </PopoverAnchor>
+      <PopoverContent align="start" side="top" className="w-52 p-1" onOpenAutoFocus={(e) => e.preventDefault()}>
+        <Command>
+          <CommandList>
+            <CommandGroup heading="提及成员">
+              {matches.map((a) => (
+                <CommandItem key={a} onSelect={() => pick(a)} className="gap-2">
+                  <Face id={a} className="size-5" />{name(a)}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  )
+})
+
+function Login({ title, onDone }: { title: string; onDone: () => void }) {
+  const [pin, setPin] = useState("")
+  const [err, setErr] = useState("")
+  const login = async () => {
+    const r = await fetch("api/login", { method: "POST", body: JSON.stringify({ pin }) })
+    if (r.ok) { setPin(""); setErr(""); onDone() } else setErr("PIN 不正确，或尝试次数过多，请稍后再试")
+  }
+  return (
+    <div className="flex h-dvh items-center justify-center p-6">
+      <div className="msg-in flex w-full max-w-[18rem] flex-col gap-4">
+        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+        <Input type="password" inputMode="numeric" autoComplete="current-password" placeholder="PIN" value={pin} autoFocus
+          onChange={(e) => setPin(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") login() }}
+          className="h-11 rounded-xl bg-card text-center text-lg tracking-[0.5em]" />
+        {err && <p className="text-xs text-destructive">{err}</p>}
+        <Button onClick={login} disabled={!pin} className="h-11 rounded-xl bg-brand text-brand-foreground hover:bg-brand/90">进入</Button>
+      </div>
+    </div>
+  )
+}
+
+// On phones the keyboard shrinks the visual viewport but not the layout one; size the app to what is visible,
+// so the composer sits right above the keyboard and the newest message stays in view.
+function useVisibleViewport() {
+  const [vp, setVp] = useState<{ h: number; top: number; kb: boolean } | null>(null)
+  useEffect(() => {
+    const v = window.visualViewport
+    if (!v) return
+    const f = () => setVp({ h: v.height, top: v.offsetTop, kb: window.innerHeight - v.height > 120 })
+    f(); v.addEventListener("resize", f); v.addEventListener("scroll", f)
+    return () => { v.removeEventListener("resize", f); v.removeEventListener("scroll", f) }
+  }, [])
+  return vp
+}
+
+export default function App() {
+  const [msgs, setMsgs] = useState<Msg[]>([])
+  const [title, setTitle] = useState("群聊")
+  const [agents, setAgents] = useState<string[]>([])
+  const [status, setStatus] = useState<Record<string, Status>>({})
+  const [now, setNow] = useState(0)
+  const [activity, setActivity] = useState<Record<string, Act[]>>({})
+  const [needLogin, setNeedLogin] = useState(false)
+  const [open, setOpen] = useState(false)
+  const vp = useVisibleViewport()
+  const list = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const lastSig = useRef("")
+  const firstId = useRef<number | null>(null)   // messages after this one arrived while the page was open, and fade in
+
+  useEffect(() => {
+    const poll = async () => {
+      const res = await fetch("api/state").catch(() => null)
+      if (!res) return
+      if (res.status === 401) { setNeedLogin(true); return }
+      setNeedLogin(false)
+      const r = await res.json().catch(() => null)
+      if (!r) return
+      MEMBERS = Object.fromEntries(r.members.map((m: Member) => [m.id, m]))
+      HUMAN = r.members.find((m: Member) => m.human)?.id ?? ""
+      setTitle(r.title); document.title = r.title
+      setAgents((a) => (a.length ? a : r.members.filter((m: Member) => !m.human).map((m: Member) => m.id)))
+      // Keep the old message objects unless something changed, so memoized rows are not re-rendered every second.
+      const sig = JSON.stringify(r.messages)
+      if (sig !== lastSig.current) {
+        lastSig.current = sig
+        if (firstId.current === null) firstId.current = r.messages.at(-1)?.id ?? 0
+        setMsgs((old) => r.messages.map((m: Msg, i: number) => (old[i] && JSON.stringify(old[i]) === JSON.stringify(m) ? old[i] : m)))
+      }
+      setStatus(r.status); setNow(r.now); setActivity(r.activity ?? {})
+    }
+    poll()
+    const t = setInterval(poll, 1000)
+    return () => clearInterval(t)
+  }, [])
+
+  // Stay pinned to the newest message while the reader is at the end: on new messages, images loading,
+  // the typing rows changing, or the keyboard resizing the list. Scrolled up, the reader is left alone.
+  const atEnd = useRef(true)
+  useEffect(() => {
+    const el = list.current, inner = content.current
+    if (!el || !inner) return
+    // Only scrolling up leaves the end: our own jumps to the bottom fire late scroll events, after images have grown the list.
+    let last = 0
+    const onScroll = () => {
+      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+      if (near) atEnd.current = true
+      else if (el.scrollTop < last) atEnd.current = false
+      last = el.scrollTop
+    }
+    // After the first jump, follow new content with a smooth scroll so arriving messages glide in.
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)")
+    let first = true
+    const ro = new ResizeObserver(() => {
+      if (atEnd.current) el.scrollTo({ top: el.scrollHeight, behavior: first || calm.matches ? "auto" : "smooth" })
+      if (el.scrollHeight > el.clientHeight) first = false
+    })
+    el.addEventListener("scroll", onScroll, { passive: true }); ro.observe(el); ro.observe(inner)
+    return () => { el.removeEventListener("scroll", onScroll); ro.disconnect() }
+  }, [needLogin])
+
+  if (needLogin) return <Login title={title} onDone={() => setNeedLogin(false)} />
+
+  // "已收到消息" only means a message was routed to that agent; like Discord, show agents only once they actually work.
+  const byId = Object.fromEntries(msgs.map((m) => [m.id, m]))
+  const busy = agents.filter((a) => status[a]?.busy && status[a].phase !== "已收到消息")
+  const summary = busy.length
+    ? busy.map((a) => `${name(a)} ${status[a].phase || "处理中"}`).join("；")
+    : "都在线，空闲中"
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <div className="fixed inset-x-0 flex flex-col bg-background" style={{ top: vp?.top ?? 0, height: vp ? vp.h : "100dvh" }}>
+        <header className="shrink-0 border-b bg-background/85 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+          <div className={`${FRAME} flex h-14 items-center gap-3`}>
+            <button onClick={() => setOpen((o) => !o)} className="flex min-w-0 flex-1 flex-col items-start text-left" aria-expanded={open}>
+              <h1 className="text-[15px] font-semibold tracking-tight">{title}</h1>
+              <span className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
+                <span className={`size-1.5 shrink-0 rounded-full ${busy.length ? "animate-pulse bg-emerald-500" : "bg-muted-foreground/40"}`} />
+                <span className="truncate">{summary}</span>
+                <ChevronDown className={`size-3.5 shrink-0 transition-transform duration-300 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
+              </span>
+            </button>
+            <div className="flex -space-x-2">
+              {Object.keys(MEMBERS).map((id) => (
+                <div key={id} className="relative">
+                  <Face id={id} className="size-8 ring-2 ring-background" />
+                  {busy.includes(id) && <span className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-emerald-500 ring-2 ring-background" />}
+                </div>
+              ))}
+            </div>
+          </div>
+          {/* Details of what each agent is doing; the grid row animates from 0 to its content height. */}
+          <div className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
+            <div className="overflow-hidden">
+              <div className={`${FRAME} flex flex-col gap-3 pb-3`}>
+                {agents.map((a) => {
+                  const s = status[a]
+                  return (
+                    <div key={a} className="flex gap-3">
+                      <Face id={a} className="size-6" />
+                      <div className="min-w-0 flex-1">
+                        <p className="flex items-center text-sm"><span className="font-medium">{name(a)}</span>
+                          <span className="ml-2 text-muted-foreground">{s?.busy ? `${s.phase || "处理中"} · ${Math.max(0, Math.round(now - s.since))} 秒` : "空闲"}</span>
+                          {s?.busy && MEMBERS[a]?.driven && (
+                            <button onClick={() => fetch("api/cancel", { method: "POST", body: JSON.stringify({ who: HUMAN, agent: a }) })}
+                              className="ml-auto flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent"><Square className="size-3" />停止</button>
+                          )}</p>
+                        {s?.busy && (activity[a] ?? []).slice(-4).map((x, i) => (
+                          <p key={i} className="truncate font-mono text-xs text-muted-foreground" title={x.text}><span className="tabular-nums opacity-60">{x.ts}</span> {x.text}</p>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div ref={content} className={`${FRAME} pt-1 pb-4`}>
+            {msgs.map((m, i) => {
+              const p = msgs[i - 1]
+              const day = m.day && m.day !== p?.day ? m.day : null
+              const compact = !day && !!p && p.who === m.who && !!MEMBERS[m.who] && minutes(m.ts) - minutes(p.ts) >= 0 && minutes(m.ts) - minutes(p.ts) <= 5
+              return (
+                <Fragment key={m.id}>
+                  {day && <Divider>{Number(day.slice(5, 7))} 月 {Number(day.slice(8))} 日</Divider>}
+                  <Row m={m} compact={compact} fresh={firstId.current !== null && m.id > firstId.current}
+                    quote={m.reply_to && byId[m.reply_to] ? `${name(byId[m.reply_to].who)}：${byId[m.reply_to].text.slice(0, 50)}` : undefined} />
+                </Fragment>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className={`shrink-0 ${vp?.kb ? "pb-2" : "pb-[max(env(safe-area-inset-bottom),0.75rem)]"}`}>
+          <div className={FRAME}><Typing busy={busy} status={status} activity={activity} /><Composer agents={agents} /></div>
+        </div>
+      </div>
+    </TooltipProvider>
+  )
+}

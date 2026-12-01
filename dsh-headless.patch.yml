@@ -1,0 +1,4 @@
+# The headless dsh profile ships with the credentials plugin off and expects DEEPSEEK_API_KEY in the environment.
+# The chat adapter turns it back on, so headless runs use the key saved through the dsh web Models page instead.
+- id: credentials
+  disabled: false

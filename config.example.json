@@ -1,0 +1,25 @@
+{
+  "title": "Group chat",
+  "port": 8791,
+  "remote_port": null,
+  "pin": "",
+  "default_agent": "codex",
+  "everyone_limit": 2,
+  "follow_seconds": 600,
+  "max_agent_turns": 4,
+  "members": [
+    {"id": "me", "name": "Me", "human": true, "avatar": "me.png"},
+    {"id": "codex", "name": "Codex", "avatar": "codex.png", "about_keywords": ["review", "paper"],
+     "adapter": {"type": "codex", "session": "<codex session id>", "cwd": "/path/to/workdir",
+                 "model": "<main model>", "chat_model": "<faster model for small talk>", "deep_pattern": "review|paper",
+                 "timeout": 180}},
+    {"id": "claude", "name": "Claude", "avatar": "claude.png", "about_keywords": ["code", "experiment"],
+     "adapter": {"type": "claude-code", "session": "<claude code session id>", "cwd": "/path/to/workdir",
+                 "permission_mode": "plan", "timeout": 300}},
+    {"id": "dsh", "name": "DeepSeek", "avatar": "deepseek.png",
+     "adapter": {"type": "dsh", "session": "<dsh session id>", "cwd": "/path/to/workdir", "timeout": 300}},
+    {"id": "helper", "name": "Helper",
+     "adapter": {"type": "command", "cmd": ["my-agent", "--resume", "{session}", "{prompt}"], "session": "<id>"}},
+    {"id": "external", "name": "External agent"}
+  ]
+}

@@ -1,0 +1,136 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "highlight.js/styles/github.css";
+@plugin "@tailwindcss/typography";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    --color-brand: var(--brand);
+    --color-brand-foreground: var(--brand-foreground);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+    /* Warm gray paper, ink text, one low-saturation indigo for actions and mentions. */
+    --background: oklch(0.982 0.004 85);
+    --foreground: oklch(0.235 0.012 265);
+    --card: oklch(0.997 0.002 85);
+    --card-foreground: oklch(0.235 0.012 265);
+    --popover: oklch(0.997 0.002 85);
+    --popover-foreground: oklch(0.235 0.012 265);
+    --primary: oklch(0.505 0.105 268);
+    --primary-foreground: oklch(0.985 0.005 268);
+    --secondary: oklch(0.955 0.005 85);
+    --secondary-foreground: oklch(0.235 0.012 265);
+    --muted: oklch(0.953 0.006 85);
+    --muted-foreground: oklch(0.505 0.012 265);
+    --accent: oklch(0.945 0.008 85);
+    --accent-foreground: oklch(0.235 0.012 265);
+    --destructive: oklch(0.577 0.2 27);
+    --border: oklch(0.905 0.007 85);
+    --input: oklch(0.905 0.007 85);
+    --ring: oklch(0.505 0.105 268 / 45%);
+    --brand: oklch(0.505 0.105 268);
+    --brand-foreground: oklch(0.985 0.005 268);
+    --radius: 0.75rem;
+}
+
+.dark {
+    --background: oklch(0.185 0.006 75);
+    --foreground: oklch(0.925 0.006 85);
+    --card: oklch(0.215 0.006 75);
+    --card-foreground: oklch(0.925 0.006 85);
+    --popover: oklch(0.235 0.006 75);
+    --popover-foreground: oklch(0.925 0.006 85);
+    --primary: oklch(0.735 0.085 272);
+    --primary-foreground: oklch(0.2 0.03 272);
+    --secondary: oklch(0.255 0.006 75);
+    --secondary-foreground: oklch(0.925 0.006 85);
+    --muted: oklch(0.25 0.006 75);
+    --muted-foreground: oklch(0.7 0.01 85);
+    --accent: oklch(0.27 0.007 75);
+    --accent-foreground: oklch(0.925 0.006 85);
+    --destructive: oklch(0.7 0.17 22);
+    --border: oklch(1 0 0 / 9%);
+    --input: oklch(1 0 0 / 13%);
+    --ring: oklch(0.735 0.085 272 / 45%);
+    --brand: oklch(0.735 0.085 272);
+    --brand-foreground: oklch(0.2 0.03 272);
+}
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  /* The page never zooms (Safari ignores user-scalable=no, but honours touch-action); images zoom in their own viewer. */
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: pan-x pan-y; }
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+    -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+/* Message text: 16px on phones, 15px on desktop, generous leading for mixed Chinese and Latin. */
+.msg-text { font-size: 16px; line-height: 1.7; letter-spacing: 0.005em; overflow-wrap: anywhere; }
+@media (min-width: 640px) { .msg-text { font-size: 15px; } }
+.msg-text :where(p, ul, ol, pre, blockquote, table) { margin-top: 0.35em; margin-bottom: 0.35em; }
+.msg-text :where(li) { margin: 0.1em 0; }
+.msg-text :where(pre) { font-size: 13px; line-height: 1.6; border-radius: 0.6rem; padding: 0.75em 1em; }
+.msg-text :where(:not(pre) > code) { font-size: 0.88em; padding: 0.1em 0.35em; border-radius: 0.3rem; background: var(--muted); }
+.msg-text :where(a) { color: var(--brand); text-decoration: none; }
+.msg-text :where(a:hover) { text-decoration: underline; text-underline-offset: 3px; }
+.katex-display { overflow-x: auto; overflow-y: hidden; }
+/* overflow-wrap:anywhere shrinks KaTeX's min-content boxes to one glyph, which splits 2^8 across lines and lifts
+   scripts out of place; formulas keep KaTeX's own break points (after relations and operators) instead. */
+.msg-text .katex { overflow-wrap: normal; word-break: normal; letter-spacing: normal; }
+/* Punctuation moved inside a KaTeX box keeps the text font and size, not KaTeX's 1.21em math font. */
+.katex .math-punct { font-family: var(--font-sans); font-size: calc(1em / 1.21); }
+
+/* github.css is a light theme; give code a readable palette in dark mode. */
+.dark .hljs { color: #d6d3cd; }
+.dark .hljs-keyword, .dark .hljs-selector-tag, .dark .hljs-built_in { color: #ff9a8f; }
+.dark .hljs-string, .dark .hljs-attr, .dark .hljs-regexp { color: #a5d6a7; }
+.dark .hljs-comment, .dark .hljs-quote { color: #8b8b85; }
+.dark .hljs-number, .dark .hljs-literal, .dark .hljs-variable { color: #9ecbff; }
+.dark .hljs-title, .dark .hljs-section, .dark .hljs-function { color: #d2a8ff; }
+
+/* New messages fade in; with reduced motion they appear without moving. */
+@keyframes msg-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } to { opacity: 1; transform: none; } }
+.msg-in { animation: msg-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both; transform-origin: left bottom; }
+@keyframes dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
+.typing-dot { animation: dot 1.2s infinite both; }
+@media (prefers-reduced-motion: reduce) {
+  .msg-in { animation: msg-fade 300ms ease-out both; }
+  @keyframes msg-fade { from { opacity: 0; } to { opacity: 1; } }
+  .typing-dot { animation: none; opacity: 0.6; }
+  * { scroll-behavior: auto !important; }
+}
