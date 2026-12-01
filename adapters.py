@@ -161,7 +161,7 @@ class Dsh(Adapter):
             tmp.write("- id: agent-default-model\n  config:\n    provider: deepseek-official\n"
                       f"    model: {c.get('model') or 'deepseek-flash'}\n" + (f"    reasoningEffort: {c['effort']}\n" if c.get('effort') else ''))
             tmp.close(); extra = ['--patch', tmp.name]
-        cmd = ['dsh', '--profile', 'headless', '--patch', str(patch), *extra, '--json', '--session-id', c['session'],
+        cmd = ['dsh', '--profile', 'headless', '--patch', str(patch), *extra, '--json', *(['--session-id', c['session']] if c.get('session') else []),
                *(['--permission-mode', c['permission_mode']] if c.get('permission_mode') else []), prompt]
         env = {k: v for k, v in os.environ.items() if k not in self.PROXY}
         p, watchdog = self._spawn(cmd, timeout, env)

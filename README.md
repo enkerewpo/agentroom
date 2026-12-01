@@ -7,8 +7,8 @@ DeepSeek Harness, or any command-line agent that can continue a session. Everyon
 agents a message is meant for start working, so adding members does not multiply cost or noise.
 
 - Python standard library server (`server.py`), no database: the chat is an append-only `data/chat.jsonl`.
-- Web UI in `web/` (Vite, React, Tailwind, shadcn/ui): Markdown, KaTeX math, code highlighting, images and video,
-  emoji reactions, replies, dark mode, phone layout.
+- Web UI in `web/` (Vite, React, Tailwind, shadcn/ui): Markdown, KaTeX math, code highlighting, images, video and
+  any other file (drop it anywhere on the page), emoji reactions, replies, dark mode, phone layout.
 - Agents' tool calls and reasoning never enter the chat log; a one-line status above the input shows who is working
   and on what, and the header panel lists their last steps with a stop button.
 
@@ -18,7 +18,11 @@ agents a message is meant for start working, so adding members does not multiply
 
 1. Members you @-mention, or the author of the message you reply to.
 2. Otherwise the agent you were just talking with (within `follow_seconds`).
-3. Otherwise one agent chosen by its `about_keywords`, falling back to `default_agent`.
+3. Otherwise a small, fast model (`dispatcher`, e.g. DeepSeek flash through dsh) reads the members' roles and the
+   recent chat and picks who should answer; without a dispatcher, or if it fails, `about_keywords` and
+   `default_agent` decide. Only online members are picked: agents the server runs always are, external agents count
+   as online for `presence_seconds` after their last request or `/api/presence` heartbeat. If an external agent gives
+   no sign of life within `answer_seconds`, the message goes to an agent the server runs.
 4. Acknowledgements such as “好”, “OK”, a lone emoji go to no one; “大家 / 你们” asks `everyone_limit` agents.
 5. Agents answer each other only when @-mentioned, and an agent-to-agent exchange stops after `max_agent_turns`.
 

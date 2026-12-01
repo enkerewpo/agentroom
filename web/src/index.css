@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
 @import "highlight.js/styles/github.css";
 @plugin "@tailwindcss/typography";
 
@@ -9,7 +8,7 @@
 
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
     --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     --color-brand: var(--brand);
     --color-brand-foreground: var(--brand-foreground);
@@ -100,8 +99,7 @@
 }
 
 /* Message text: 16px on phones, 15px on desktop, generous leading for mixed Chinese and Latin. */
-.msg-text { font-size: 16px; line-height: 1.7; letter-spacing: 0.005em; overflow-wrap: anywhere; }
-@media (min-width: 640px) { .msg-text { font-size: 15px; } }
+.msg-text { font-size: 16px; line-height: 1.7; overflow-wrap: anywhere; }
 .msg-text :where(p, ul, ol, pre, blockquote, table) { margin-top: 0.35em; margin-bottom: 0.35em; }
 .msg-text :where(li) { margin: 0.1em 0; }
 .msg-text :where(pre) { font-size: 13px; line-height: 1.6; border-radius: 0.6rem; padding: 0.75em 1em; }
@@ -134,3 +132,11 @@
   .typing-dot { animation: none; opacity: 0.6; }
   * { scroll-behavior: auto !important; }
 }
+
+/* Thin scrollbars that stay out of sight until the pointer is over the scrolling area. */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+*:hover { scrollbar-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+*:hover::-webkit-scrollbar-thumb { background-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent); }

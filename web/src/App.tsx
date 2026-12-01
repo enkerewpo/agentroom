@@ -6,7 +6,7 @@ import rehypeHighlight from "rehype-highlight"
 import remarkMath from "remark-math"
 import rehypeKatex from "rehype-katex"
 import "katex/dist/katex.min.css"
-import { ArrowUp, CornerUpLeft, LoaderCircle, Paperclip, Plus, Settings, SmilePlus, Square, X } from "lucide-react"
+import { ArrowUp, CornerUpLeft, FileText, LoaderCircle, Paperclip, Plus, Settings, SmilePlus, Square, X } from "lucide-react"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
@@ -16,11 +16,12 @@ import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 
-type Msg = { id: number; who: string; text: string; ts: string; day?: string; mentions?: string[]; images?: string[]; reply_to?: number; reactions: Record<string, string[]> }
+type Msg = { id: number; who: string; text: string; ts: string; day?: string; mentions?: string[]; images?: string[]; reply_to?: number; files?: FileRef[]; routed?: { to: string[]; why: string }; reactions: Record<string, string[]> }
 type Member = { id: string; name: string; human: boolean; driven: boolean; avatar: string | null; former?: boolean
   adapter?: string | null; role?: string | null; model?: string | null; effort?: string | null; models?: string[]; efforts?: string[]
-  session?: string | null; keywords?: string[] }
+  session?: string | null; keywords?: string[]; online?: boolean }
 type Command = { name: string; usage: string; about: string }
+type FileRef = { url: string; name: string; size: number }
 type Group = { title: string; default_agent?: string; rules: string; shared_dir: string; adapter_types: string[] }
 type Status = { busy: boolean; phase: string; since: number }
 type Act = { ts: string; text: string }
@@ -36,7 +37,10 @@ const thumbOf = (u: string) => (u.startsWith("uploads/") ? `${u}?thumb` : u)
 const isVideo = (u: string) => /\.(mp4|webm|mov)$/i.test(u)
 const minutes = (ts: string) => { const [h, m] = ts.split(":").map(Number); return h * 60 + m }
 // Shared horizontal frame: header, messages and composer line up on every screen width.
-const FRAME = "mx-auto w-full max-w-3xl px-4 sm:px-6"
+// Messages and the composer share one centred column, so text and input line up on any width;
+// the header spans the full width (name at the left edge, settings at the right).
+const FRAME = "mx-auto w-full max-w-[52rem] px-4 sm:px-6"
+const BAR = "w-full px-4 sm:px-6"
 
 function Face({ id, className = "size-9" }: { id: string; className?: string }) {
   const m = MEMBERS[id]
@@ -179,6 +183,23 @@ function Text({ text }: { text: string }) {
 
 // The composer registers itself here, so a row's reply button can set what the next message answers.
 let startReply: (m: Msg) => void = () => {}
+// Same for files dropped anywhere on the page.
+let dropFiles: (files: FileList) => void = () => {}
+const fmtSize = (n: number) => (n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+
+function Files({ files }: { files: FileRef[] }) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {files.map((f) => (
+        <a key={f.url} href={`${f.url}?name=${encodeURIComponent(f.name)}`} download={f.name}
+          className="flex max-w-xs items-center gap-2.5 rounded-xl border bg-card px-3 py-2 hover:bg-accent">
+          <FileText className="size-5 shrink-0 text-brand" />
+          <span className="min-w-0"><span className="block truncate text-sm">{f.name}</span><span className="block text-xs text-muted-foreground">{fmtSize(f.size)}</span></span>
+        </a>
+      ))}
+    </div>
+  )
+}
 
 const api = (path: string, body: object) =>
   fetch(path, { method: "POST", body: JSON.stringify({ who: HUMAN, ...body }) }).then(async (r) => {
@@ -208,10 +229,10 @@ const Row = memo(function Row({ m, compact, fresh, quote }: { m: Msg; compact: b
           : <Face id={m.who} className="size-8 sm:size-9" />}
       </div>
       {/* Right padding keeps the emoji button off the text, also on rows without a name line. */}
-      <div className="min-w-0 flex-1 pr-7">
+      <div className="min-w-0 flex-1 pr-14">
         {!compact && (
           <div className="flex items-baseline gap-2">
-            <span className="text-sm font-medium">{name(m.who)}</span>
+            <span className="text-[15px] font-semibold">{name(m.who)}</span>
             <span className="text-xs tabular-nums text-muted-foreground">{m.ts}</span>
             <span className="text-xs tabular-nums text-muted-foreground/60">#{m.id}</span>
           </div>
@@ -219,6 +240,11 @@ const Row = memo(function Row({ m, compact, fresh, quote }: { m: Msg; compact: b
         {quote && <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-muted-foreground"><CornerUpLeft className="size-3 shrink-0" />{quote}</p>}
         {m.text && <Text text={m.text} />}
         {!!m.images?.length && <Media urls={m.images} />}
+        {!!m.files?.length && <Files files={m.files} />}
+        {m.who === HUMAN && m.routed && (
+          <p className="mt-1 text-xs text-muted-foreground/80">
+            {m.routed.why === "判断中" ? "正在判断该谁回复…" : m.routed.to.length ? <>→ {m.routed.to.map(name).join("、")} · {m.routed.why}</> : m.routed.why}
+          </p>)}
         {Object.keys(m.reactions).length > 0 && (
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {Object.entries(m.reactions).map(([e, who]) => (
@@ -258,11 +284,14 @@ const Row = memo(function Row({ m, compact, fresh, quote }: { m: Msg; compact: b
 
 // One line above the input, like Discord's typing indicator: who is working and on what, no avatars.
 // The strip keeps its height when empty so the list does not jump as agents start and stop.
-function Typing({ busy, status, activity }: { busy: string[]; status: Record<string, Status>; activity: Record<string, Act[]> }) {
+function Typing({ busy, status, activity, deciding }: { busy: string[]; status: Record<string, Status>; activity: Record<string, Act[]>; deciding: boolean }) {
   const one = busy.length === 1 ? busy[0] : null
   const act = one ? (activity[one] ?? []).at(-1)?.text : undefined
   return (
     <div className="flex h-6 items-center gap-1.5 px-1 text-xs text-muted-foreground" aria-live="polite">
+      {deciding && !busy.length && <>
+        <span className="flex shrink-0 gap-0.5 text-brand">{[0, 1, 2].map((i) => <span key={i} className="typing-dot size-1 rounded-full bg-current" style={{ animationDelay: `${i * 0.18}s` }} />)}</span>
+        <span>正在判断该谁回复</span></>}
       {busy.length > 0 && <>
         <span className="flex shrink-0 gap-0.5 text-brand">{[0, 1, 2].map((i) => <span key={i} className="typing-dot size-1 rounded-full bg-current" style={{ animationDelay: `${i * 0.18}s` }} />)}</span>
         <span className="truncate">
@@ -275,7 +304,7 @@ function Typing({ busy, status, activity }: { busy: string[]; status: Record<str
   )
 }
 
-type Pending = { key: string; preview: string; video: boolean; url?: string }
+type Pending = { key: string; preview: string; kind: "image" | "video" | "file"; name: string; size: number; url?: string }
 
 // The input box keeps its own state, so typing re-renders only this component, not the message list.
 const Composer = memo(function Composer({ agents }: { agents: string[] }) {
@@ -289,7 +318,7 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
   const fileInput = useRef<HTMLInputElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   const uploading = pending.some((p) => !p.url)
-  useEffect(() => { startReply = (m) => { setReply(m); box.current?.focus() } }, [])
+  useEffect(() => { startReply = (m) => { setReply(m); box.current?.focus() }; dropFiles = (fs) => upload(fs) }, [])   // eslint-disable-line
   // Ask the server who this message would go to, so the sender sees it before sending.
   useEffect(() => {
     if (!text.trim() && !reply) { setRoute({ to: [], why: "" }); return }
@@ -300,10 +329,11 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
   }, [text, reply])
 
   const upload = (files: FileList | File[]) => {
-    for (const f of Array.from(files).filter((f) => /^(image|video)\//.test(f.type))) {
+    for (const f of Array.from(files)) {
       const key = crypto.randomUUID()
-      setPending((p) => [...p, { key, preview: URL.createObjectURL(f), video: f.type.startsWith("video/") }])
-      fetch("api/upload", { method: "POST", headers: { "Content-Type": f.type }, body: f })
+      const kind = /^image\/(png|jpeg|webp|gif)$/.test(f.type) ? "image" : /^video\/(mp4|webm|quicktime)$/.test(f.type) ? "video" : "file"
+      setPending((p) => [...p, { key, preview: kind === "file" ? "" : URL.createObjectURL(f), kind, name: f.name, size: f.size }])
+      fetch("api/upload", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream", "X-Filename": encodeURIComponent(f.name) }, body: f })
         .then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error); return j.url as string })
         .then((url) => setPending((p) => p.map((x) => (x.key === key ? { ...x, url } : x))))
         .catch((e) => { setError(`上传失败：${e.message || e}`); setPending((p) => p.filter((x) => x.key !== key)) })
@@ -312,8 +342,9 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
   const send = async () => {
     const t = text.trim()
     if ((!t && !pending.length) || uploading) return
-    const images = pending.map((p) => p.url!)
-    const body = { who: HUMAN, text: t, images, reply_to: reply?.id, ...(quiet ? { to: [] } : {}) }
+    const images = pending.filter((p) => p.kind !== "file").map((p) => p.url!)
+    const attachments = pending.filter((p) => p.kind === "file").map((p) => ({ url: p.url!, name: p.name, size: p.size }))
+    const body = { who: HUMAN, text: t, images, attachments, reply_to: reply?.id, ...(quiet ? { to: [] } : {}) }
     setText(""); setPending([]); setError(""); setReply(null); setQuiet(false)
     await fetch("api/send", { method: "POST", body: JSON.stringify(body) })
   }
@@ -336,9 +367,10 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
             <div className="flex gap-2 overflow-x-auto px-3 pt-3">
               {pending.map((p) => (
                 <div key={p.key} className="relative shrink-0">
-                  {p.video
-                    ? <video src={p.preview} muted playsInline className="size-16 rounded-lg border object-cover" />
-                    : <img src={p.preview} alt="待发送" className="size-16 rounded-lg border object-cover" />}
+                  {p.kind === "video" ? <video src={p.preview} muted playsInline className="size-16 rounded-lg border object-cover" />
+                    : p.kind === "image" ? <img src={p.preview} alt="待发送" className="size-16 rounded-lg border object-cover" />
+                    : <span className="flex h-16 w-40 items-center gap-2 rounded-lg border px-2.5"><FileText className="size-5 shrink-0 text-brand" />
+                        <span className="min-w-0 text-xs"><span className="block truncate">{p.name}</span><span className="text-muted-foreground">{fmtSize(p.size)}</span></span></span>}
                   {!p.url && <span className="absolute inset-0 grid place-items-center rounded-lg bg-background/60"><LoaderCircle className="size-4 animate-spin" /></span>}
                   <button aria-label="移除" onClick={() => setPending((x) => x.filter((y) => y.key !== p.key))}
                     className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full border bg-card shadow-sm"><X className="size-3" /></button>
@@ -365,8 +397,8 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
             </div>
           )}
           <div className="flex items-end gap-1 p-1.5">
-            <input ref={fileInput} type="file" accept="image/*,video/*" multiple hidden onChange={(e) => { if (e.target.files) upload(e.target.files); e.target.value = "" }} />
-            <Button variant="ghost" size="icon" aria-label="发送图片或视频" className="size-9 shrink-0 rounded-full text-muted-foreground" onClick={() => fileInput.current?.click()}>
+            <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) upload(e.target.files); e.target.value = "" }} />
+            <Button variant="ghost" size="icon" aria-label="发送文件" className="size-9 shrink-0 rounded-full text-muted-foreground" onClick={() => fileInput.current?.click()}>
               <Paperclip className="size-[18px]" />
             </Button>
             <Textarea
@@ -374,7 +406,6 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
               value={text}
               rows={1}
               onPaste={(e) => { const fs = Array.from(e.clipboardData.files); if (fs.length) { e.preventDefault(); upload(fs) } }}
-              onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); upload(e.dataTransfer.files) } }}
               onChange={(e) => {
                 setText(e.target.value)
                 const m = e.target.value.match(/(?:^|\s)@(\S*)$/)
@@ -388,7 +419,7 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
               }}
               placeholder="发消息，@ 提及成员"
               enterKeyHint="enter"
-              className="max-h-[min(8.5rem,30dvh)] min-h-9 resize-none overflow-y-auto border-0 bg-transparent px-1.5 py-1.5 text-base shadow-none focus-visible:ring-0 sm:max-h-52 sm:text-[15px] dark:bg-transparent"
+              className="max-h-[min(8.5rem,30dvh)] min-h-9 resize-none overflow-y-auto border-0 bg-transparent px-1.5 py-1.5 text-base shadow-none focus-visible:ring-0 sm:max-h-52 dark:bg-transparent"
             />
             <Button onClick={send} disabled={(!text.trim() && !pending.length) || uploading} aria-label="发送"
               className="size-9 shrink-0 rounded-full bg-brand text-brand-foreground transition-[opacity,transform] hover:bg-brand/90 active:scale-95 disabled:opacity-25">
@@ -432,15 +463,15 @@ function MemberItem({ id, st, act, now, onOpen }: { id: string; st?: Status; act
     <button onClick={onOpen} className="flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent">
       <span className="relative shrink-0">
         <Face id={id} className="size-8" />
-        <span className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${working ? "animate-pulse bg-emerald-500" : m.human ? "bg-sky-500" : "bg-muted-foreground/40"}`} />
+        <span className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${working ? "animate-pulse bg-emerald-500" : m.human || m.online ? "bg-emerald-500/70" : "bg-muted-foreground/30"}`} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="flex items-baseline gap-1.5"><span className="truncate text-sm font-medium">{m.name}</span>
+        <span className="flex items-baseline gap-1.5"><span className={`truncate text-[15px] font-medium ${m.human || m.online ? "" : "text-muted-foreground"}`}>{m.name}</span>
           {m.adapter && <span className="shrink-0 text-[10px] text-muted-foreground">{m.adapter}</span>}</span>
-        <span className="block truncate text-xs text-muted-foreground">{m.role || (m.human ? "群主" : "未设角色")}</span>
+        <span className="block truncate text-[13px] text-muted-foreground">{m.role || (m.human ? "群主" : "未设角色")}</span>
         <span className="block truncate text-xs text-muted-foreground/80">
           {working ? <span className="text-brand">{st!.phase || "处理中"} · {secs(st, now)} 秒{act ? ` · ${act.text}` : ""}</span>
-            : m.human ? "" : [m.model, m.effort].filter(Boolean).join(" · ") || (m.driven ? "默认模型" : "外接")}
+            : m.human ? "" : !m.online ? "离线" : [m.model, m.effort].filter(Boolean).join(" · ") || (m.driven ? "默认模型" : "外接")}
         </span>
       </span>
     </button>
@@ -451,7 +482,7 @@ function MemberList({ status, activity, now, onOpen, onAdd }: { status: Record<s
   const ids = Object.keys(MEMBERS).filter((k) => !MEMBERS[k].former).sort((a, b) => Number(MEMBERS[b].human) - Number(MEMBERS[a].human))
   return (
     <div className="flex flex-col gap-0.5">
-      <p className="px-2 pb-1 text-xs font-medium text-muted-foreground">成员 · {ids.length}</p>
+
       {ids.map((id) => <MemberItem key={id} id={id} st={status[id]} act={(activity[id] ?? []).at(-1)} now={now} onOpen={() => onOpen(id)} />)}
       <button onClick={onAdd} className="mt-1 flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent"><Plus className="size-4" />添加成员</button>
     </div>
@@ -606,6 +637,18 @@ export default function App() {
   const [adding, setAdding] = useState(false)
   const [settings, setSettings] = useState(false)
   const [showMembers, setShowMembers] = useState(false)   // phones: the member list opens as a dialog
+  const [dragging, setDragging] = useState(false)
+  // Files dragged anywhere onto the page go to the composer; a counter tracks enter/leave across child elements.
+  useEffect(() => {
+    let depth = 0
+    const has = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files")
+    const enter = (e: DragEvent) => { if (has(e)) { e.preventDefault(); depth++; setDragging(true) } }
+    const over = (e: DragEvent) => { if (has(e)) e.preventDefault() }
+    const leave = (e: DragEvent) => { if (has(e) && --depth <= 0) { depth = 0; setDragging(false) } }
+    const drop = (e: DragEvent) => { if (!has(e)) return; e.preventDefault(); depth = 0; setDragging(false); if (e.dataTransfer?.files.length) dropFiles(e.dataTransfer.files) }
+    window.addEventListener("dragenter", enter); window.addEventListener("dragover", over); window.addEventListener("dragleave", leave); window.addEventListener("drop", drop)
+    return () => { window.removeEventListener("dragenter", enter); window.removeEventListener("dragover", over); window.removeEventListener("dragleave", leave); window.removeEventListener("drop", drop) }
+  }, [])
   const vp = useVisibleViewport()
   const list = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -681,9 +724,9 @@ export default function App() {
       <div className="fixed inset-x-0 flex bg-background" style={{ top: vp?.top ?? 0, height: vp ? vp.h : "100dvh" }}>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="shrink-0 border-b bg-background/85 pt-[env(safe-area-inset-top)] backdrop-blur-md">
-          <div className={`${FRAME} flex h-14 items-center gap-2`}>
+          <div className={`${BAR} flex h-14 items-center gap-2`}>
             <div className="flex min-w-0 flex-1 flex-col">
-              <h1 className="truncate text-[15px] font-semibold tracking-tight">{title}</h1>
+              <h1 className="truncate text-base font-semibold">{title}</h1>
               <span className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
                 <span className={`size-1.5 shrink-0 rounded-full ${busy.length ? "animate-pulse bg-emerald-500" : "bg-muted-foreground/40"}`} />
                 <span className="truncate">{summary}</span>
@@ -719,12 +762,14 @@ export default function App() {
         </div>
 
         <div className={`shrink-0 ${vp?.kb ? "pb-2" : "pb-[max(env(safe-area-inset-bottom),0.75rem)]"}`}>
-          <div className={FRAME}><Typing busy={busy} status={status} activity={activity} /><Composer agents={agents} /></div>
+          <div className={FRAME}><Typing busy={busy} status={status} activity={activity} deciding={msgs.at(-1)?.routed?.why === "判断中"} /><Composer agents={agents} /></div>
         </div>
       </div>
       {/* Desktop: the member list stays on the right, like a chat app's member sidebar. */}
-      <aside className="hidden w-64 shrink-0 overflow-y-auto border-l px-2 pt-3 lg:block">
-        <MemberList status={status} activity={activity} now={now} onOpen={setEditing} onAdd={() => setAdding(true)} />
+      <aside className="hidden w-64 shrink-0 flex-col border-l bg-muted/30 lg:flex">
+        {/* Same box as the main header (border outside the 56px row), so both bottom lines meet. */}
+        <div className="shrink-0 border-b pt-[env(safe-area-inset-top)]"><div className="flex h-14 items-center px-4 text-[15px] font-semibold">成员<span className="ml-1.5 font-normal text-muted-foreground">{Object.values(MEMBERS).filter((m) => !m.former).length}</span></div></div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2"><MemberList status={status} activity={activity} now={now} onOpen={setEditing} onAdd={() => setAdding(true)} /></div>
       </aside>
       </div>
       {showMembers && (
@@ -734,6 +779,10 @@ export default function App() {
           </DialogContent>
         </Dialog>)}
       <MemberDialog id={editing} st={editing ? status[editing] : undefined} acts={editing ? activity[editing] ?? [] : []} now={now} onClose={() => setEditing(null)} />
+      {dragging && (
+        <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-background/70 backdrop-blur-sm">
+          <div className="rounded-2xl border-2 border-dashed border-brand/50 bg-card px-10 py-8 text-center"><FileText className="mx-auto mb-2 size-8 text-brand" /><p className="text-sm">松开发送文件</p></div>
+        </div>)}
       {adding && <AddMemberDialog types={group.adapter_types} onClose={() => setAdding(false)} />}
       {settings && <SettingsDialog group={group} agents={agents} onClose={() => setSettings(false)} />}
     </TooltipProvider>

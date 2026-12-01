@@ -141,6 +141,8 @@ def state():
     for e in events():
         if e.get('type', 'msg') == 'msg':
             m = dict(e, reactions={}); msgs.append(m); by_id[m['id']] = m
+        elif e['type'] == 'route' and e['target'] in by_id:   # who a message was dispatched to, decided after it was posted
+            by_id[e['target']]['routed'] = {'to': e['to'], 'why': e['why']}
         elif e['type'] == 'react' and e['target'] in by_id:
             r = by_id[e['target']]['reactions']
             if e['who'] in AGENTS:   # an agent keeps at most one emoji per message; a new one replaces the old
@@ -201,6 +203,16 @@ ACK = re.compile(r'^(好+|好的|好吧|嗯+|哦+|收到|ok|okay|行|可以|谢�
 EVERYONE = re.compile(r'大家|你们|各位|都说说')
 
 
+last_seen = {}   # external agent -> time of its last request; agents the server drives are always online
+
+
+def online(a):
+    return a in runners or time.time() - last_seen.get(a, 0) < CONF.get('presence_seconds', 600)
+
+
+DISPATCH = '判断中'   # route() result meaning: let the dispatcher model decide, after the message is posted
+
+
 def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
     """Which agents should start work on this message, and why (shown to the sender before sending)."""
     msgs = state() if msgs is None else msgs
@@ -211,16 +223,76 @@ def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
         return [by_id[reply_to]['who']], '回复'
     if who != HUMAN: return [], ''   # agents answer each other only when addressed
     if ACK.match(text.strip()): return [], '不需要回复'
-    if not AGENTS: return [], ''
-    if EVERYONE.search(text): return list(AGENTS[:CONF.get('everyone_limit', 2)]), '问大家'
+    live = [a for a in AGENTS if online(a)]   # an agent that is not listening would leave the message unanswered
+    if not live: return [], '没有在线的成员'
+    if EVERYONE.search(text): return live[:CONF.get('everyone_limit', 2)], '问大家'
     for m in reversed(msgs[-8:]):   # the agent the person was just talking with keeps the floor for a while
         if time.time() - m.get('at', 0) > CONF.get('follow_seconds', 600): break
-        if m['who'] in AGENTS: return [m['who']], '接着聊'
-    words = re.findall(r'\w+', text.lower())
-    score = {a: sum(w in text.lower() for w in MEMBERS[a].get('about_keywords', [])) for a in AGENTS}
-    best = max(AGENTS, key=lambda a: score[a])
-    if score[best] == 0: best = (CONF.get('default_agent') if CONF.get('default_agent') in AGENTS else AGENTS[0]) if words else None
-    return ([best], '按擅长挑选') if best else ([], '')
+        if m['who'] in live: return [m['who']], '接着聊'
+    if dispatcher: return [], DISPATCH
+    return keyword_pick(text, live)
+
+
+def keyword_pick(text, live):
+    score = {a: sum(w in text.lower() for w in MEMBERS[a].get('about_keywords', [])) for a in live}
+    best = max(live, key=lambda a: score[a])
+    if score[best] == 0: best = CONF.get('default_agent') if CONF.get('default_agent') in live else live[0]
+    return [best], '按擅长挑选'
+
+
+dispatcher = adapters.make(CONF['dispatcher']) if CONF.get('dispatcher') else None
+
+
+def dispatch(m):
+    """Ask a small, fast model who should answer m, from the members' roles and the recent chat. Falls back to
+    keyword matching if it fails or answers with nobody valid."""
+    live = [a for a in AGENTS if online(a)]
+    msgs = state()
+    names = lambda w: MEMBERS.get(w, {}).get('name', w)
+    roster = '\n'.join(f"- {a}（{names(a)}）：角色 {setting(a, 'role') or '未设'}；擅长 {'、'.join(MEMBERS[a].get('about_keywords', [])) or '未写'}" for a in live)
+    recent = '\n'.join(f"[{names(x['who'])}] {x['text'][:200]}" for x in msgs[-7:-1])
+    prompt = ('你是群聊的分派器，只判断最后一条消息该交给谁回复，不回答问题本身。只输出 JSON：{"to":["成员id"],"why":"不超过12字的理由"}。'
+              '一般只选一位最合适的；明确要多人意见时最多选两位；寒暄、确认、不需要回复时 to 为空数组。\n'
+              f'可选成员：\n{roster}\n最近聊天：\n{recent}\n最后一条：[{names(m["who"])}] {m["text"][:500]}')
+    try:
+        out = dispatcher.run(prompt, [], lambda *_: None, lambda *_: None)
+        j = json.loads(re.search(r'\{.*\}', out, re.S).group(0))
+        to = [a for a in j.get('to', []) if a in live][:2]
+        why = str(j.get('why', ''))[:20] or '按意图分派'
+        if to or j.get('to') == []: return to, why
+    except Exception:
+        pass
+    finally:
+        _prune_dispatcher_sessions()
+    return keyword_pick(m['text'], live) if live else ([], '')
+
+
+def _prune_dispatcher_sessions():
+    """Each dispatch is a fresh one-shot dsh session; drop the ones older than ten minutes."""
+    cwd = (CONF.get('dispatcher') or {}).get('cwd')
+    if not cwd: return
+    d = Path('~/.dsh/sessions').expanduser() / ('--' + str(Path(cwd).resolve()).lstrip('/').replace('/', '-') + '--')
+    for x in d.glob('session-*') if d.is_dir() else []:
+        if time.time() - x.stat().st_mtime > 600: shutil.rmtree(x, ignore_errors=True)
+
+
+def deliver(m, targets):
+    for a in targets:
+        if a in queues: queues[a].put(m)
+        else:
+            status[a] = {'busy': True, 'phase': RECEIVED, 'since': time.time()}
+            threading.Timer(CONF.get('answer_seconds', 120), unanswered, (m, a)).start()
+
+
+def unanswered(m, a):
+    """An external agent was given a message but showed no sign of life: hand it to an agent the server runs."""
+    if a not in MEMBERS or last_seen.get(a, 0) > m['at']: return
+    if status.get(a, {}).get('phase') == RECEIVED: status[a] = {'busy': False, 'phase': '', 'since': time.time()}
+    alt = next((x for x in AGENTS if x in runners and x != m['who']), None)
+    if not alt: return
+    with lock: append({'type': 'route', 'target': m['id'], 'to': [alt], 'why': f"{MEMBERS[a]['name']} 没有回应，改派"})
+    post(SYSTEM, f"{MEMBERS[a]['name']} 两分钟没有回应，这条改由 {MEMBERS[alt]['name']} 回复")
+    queues[alt].put(m)
 
 
 def agent_turns(msgs):
@@ -311,7 +383,7 @@ def nl_command(text):
     return None
 
 
-def post(who, text, images=(), reply_to=None, to=None):
+def post(who, text, images=(), reply_to=None, to=None, files=()):
     images = list(images)
     if who in AGENTS:
         text, extra = pull_local_media(text); images += extra
@@ -320,13 +392,18 @@ def post(who, text, images=(), reply_to=None, to=None):
         m = {'type': 'msg', 'id': len(msgs) + 1, 'who': who, 'text': text.strip(), 'ts': time.strftime('%H:%M'),
              'day': time.strftime('%Y-%m-%d'), 'at': time.time(), 'mentions': mentions(text), 'images': images}
         if reply_to: m['reply_to'] = int(reply_to)
+        if files: m['files'] = list(files)
         targets, why = ([], '') if who == SYSTEM else route(who, text, m['mentions'], m.get('reply_to'), to, msgs)   # system lines never wake anyone
         if who in AGENTS and agent_turns(msgs) + 1 >= CONF.get('max_agent_turns', 4): targets, why = [], '对话轮数到上限'
-        if targets: m['routed'] = {'to': targets, 'why': why}
+        if targets or why == DISPATCH: m['routed'] = {'to': targets, 'why': why}
         append(m)
-    for a in targets:
-        if a in queues: queues[a].put(m)
-        else: status[a] = {'busy': True, 'phase': RECEIVED, 'since': time.time()}
+    if why == DISPATCH:
+        def later():
+            to, reason = dispatch(m)
+            with lock: append({'type': 'route', 'target': m['id'], 'to': to, 'why': reason})
+            deliver(m, to)
+        threading.Thread(target=later, daemon=True).start()
+    else: deliver(m, targets)
     return m
 
 
@@ -386,6 +463,8 @@ def worker(a):
         if pics and not ad.sees_images: prompt += '\n（附图在本机：' + '，'.join(pics) + '，需要时打开查看。）'
         elif pics: prompt += f'\n（这条消息附了 {len(pics)} 张图片，已随消息发给你。）'
         if len(pics) < len(media): prompt += f'\n（另有 {len(media) - len(pics)} 个视频，你看不到内容。）'
+        docs = [f"{f['name']}：{UPLOADS / Path(f['url']).name}" for b in batch for f in b.get('files') or []]
+        if docs: prompt += '\n（附件在本机，需要时用工具读取：' + '；'.join(docs) + '）'
         status[a] = {'busy': True, 'phase': '思考中', 'since': time.time()}
         activity[a].clear()
         try:
@@ -435,7 +514,7 @@ class H(BaseHTTPRequestHandler):
         m = re.search(r'gc_session=([0-9a-f]+)', self.headers.get('Cookie', ''))
         return bool(m and m.group(1) in SESSIONS)
 
-    def send_file(self, f):
+    def send_file(self, f, headers=()):
         """Serve a media file with Range support: Safari on iOS only plays video that way."""
         size = f.stat().st_size
         start, end = 0, size - 1
@@ -447,6 +526,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Accept-Ranges', 'bytes'); self.send_header('Content-Length', end - start + 1)
         self.send_header('Cache-Control', 'private, max-age=31536000, immutable')
         if r: self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        for k, v in headers: self.send_header(k, v)
         self.end_headers()
         with f.open('rb') as src:
             src.seek(start); left = end - start + 1
@@ -465,7 +545,7 @@ class H(BaseHTTPRequestHandler):
                         'adapter': (m.get('adapter') or {}).get('type'), 'role': setting(k, 'role'),
                         'model': setting(k, 'model') if k in runners else None, 'effort': setting(k, 'effort') if k in runners else None,
                         'models': runners[k].models_hint() if k in runners else [], 'efforts': runners[k].efforts if k in runners else [],
-                        'session': (m.get('adapter') or {}).get('session'), 'keywords': m.get('about_keywords', []),
+                        'session': (m.get('adapter') or {}).get('session'), 'keywords': m.get('about_keywords', []), 'online': k == HUMAN or online(k),
                         'avatar': 'avatars/' + m['avatar'] if m.get('avatar') else None} for k, m in MEMBERS.items()]
             members += [{'id': f['id'], 'name': f['name'], 'former': True, 'human': False, 'driven': False,
                          'avatar': 'avatars/' + f['avatar'] if f.get('avatar') else None} for f in CONF.get('former_members', []) if f['id'] not in MEMBERS]
@@ -485,10 +565,15 @@ class H(BaseHTTPRequestHandler):
             cmd = text.strip() if text.strip().startswith('/') else nl_command(text)
             if cmd: return self.send(200, {'to': [], 'why': '', 'command': cmd})
             targets, why = route(HUMAN, text, mentions(text), int(q['reply_to']) if q.get('reply_to') else None)
+            if why == DISPATCH: why = '发出后按意图判断该谁回'
             return self.send(200, {'to': targets, 'why': why})
         if path.startswith(('/uploads/', '/avatars/')):
             f = (UPLOADS if path.startswith('/uploads/') else AVATARS) / Path(path).name
-            if not (f.is_file() and f.suffix.lower() in MEDIA): return self.send(404, {})
+            if not f.is_file(): return self.send(404, {})
+            if f.suffix.lower() not in MEDIA:   # other files are always downloads, never rendered on this origin
+                from urllib.parse import parse_qs, urlparse, quote
+                nm = parse_qs(urlparse(self.path).query).get('name', [f.name])[0]
+                return self.send_file(f, [('Content-Disposition', f"attachment; filename*=UTF-8''{quote(nm)}"), ('X-Content-Type-Options', 'nosniff')])
             return self.send_file(thumb(f) if self.path.endswith('?thumb') else f)
         p = DIST / (path.lstrip('/') or 'index.html')
         if not p.is_file(): p = DIST / 'index.html'
@@ -499,8 +584,11 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length') or 0)
         if self.path == '/api/upload':   # raw file body; its type comes from Content-Type
             if not self.authed(): return self.send(401, {'error': 'login'})
+            # Images and video by their type; any other file keeps the extension of its name (X-Filename, URL-encoded).
+            from urllib.parse import unquote
             ext = {v: k for k, v in MEDIA.items() if k != '.jpeg'}.get(self.headers.get('Content-Type', '').split(';')[0])
-            if not ext or n > MAX_UPLOAD: return self.send(400, {'error': '只支持 500 MB 以内的图片和视频'})
+            if not ext: ext = (re.search(r'\.[A-Za-z0-9]{1,8}$', unquote(self.headers.get('X-Filename', ''))) or re.match('', '')).group(0).lower() or '.bin'
+            if n > MAX_UPLOAD: return self.send(400, {'error': '只支持 500 MB 以内的文件'})
             return self.send(200, {'url': store(Body(self.rfile, n), ext)})
         d = json.loads(self.rfile.read(n) or b'{}')
         if self.path == '/api/login':
@@ -510,6 +598,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {}, headers=[('Set-Cookie', cookie)])
         if not self.authed(): return self.send(401, {'error': 'login'})
         who = d.get('who', HUMAN)
+        if who in AGENTS and self.local(): last_seen[who] = time.time()
         if not self.local() and who != HUMAN: return self.send(403, {'error': 'remote clients post as the human member only'})
         if who not in MEMBERS: return self.send(400, {'error': 'who'})
         if self.path == '/api/send' and who == HUMAN and d.get('text', '').strip():
@@ -540,14 +629,16 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'line': member_line(d['member'])})
         if self.path == '/api/send':
             images = [u for u in d.get('images') or [] if re.fullmatch(r'uploads/[0-9a-f]{12}\.\w+', u)]
+            attached = [{'url': f['url'], 'name': str(f.get('name', ''))[:200], 'size': int(f.get('size') or 0)}
+                        for f in d.get('attachments') or [] if isinstance(f, dict) and re.fullmatch(r'uploads/[0-9a-f]{12}\.\w+', str(f.get('url')))]
             if who in AGENTS:   # local agents may also attach files by path
                 text, extra = pull_local_media(''.join('![](%s)' % p for p in d.get('files') or []))
                 images += extra
                 if text: return self.send(400, {'error': '附件不存在或格式不支持: ' + text})
-            if not (d.get('text', '').strip() or images) or who in queues: return self.send(400, {'error': 'empty'})
+            if not (d.get('text', '').strip() or images or attached) or who in queues: return self.send(400, {'error': 'empty'})
             if who in AGENTS: status[who] = {'busy': False, 'phase': '', 'since': time.time()}
             to = d.get('to') if isinstance(d.get('to'), list) else None
-            return self.send(200, post(who, d.get('text', ''), images, d.get('reply_to'), to))
+            return self.send(200, post(who, d.get('text', ''), images, d.get('reply_to'), to, attached))
         if self.path == '/api/react' and d.get('emoji') and d.get('target'):
             react(d['target'], d['emoji'], who)
             if who in AGENTS and status[who]['phase'] == RECEIVED: status[who] = {'busy': False, 'phase': '', 'since': time.time()}   # an emoji is an answer
@@ -555,6 +646,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == '/api/cancel' and who == HUMAN and d.get('agent') in runners:   # stop that agent's current run
             while not queues[d['agent']].empty(): queues[d['agent']].get()
             runners[d['agent']].cancel(); return self.send(200, {})
+        if self.path == '/api/presence' and who in AGENTS: return self.send(200, {})   # a heartbeat from an external agent
         if self.path == '/api/activity' and who in AGENTS and d.get('text'):
             act(who, d['text']); return self.send(200, {})
         if self.path == '/api/status' and who in AGENTS:
