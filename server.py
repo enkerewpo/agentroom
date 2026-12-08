@@ -285,7 +285,10 @@ def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
     if lead: return [lead], '点名'
     if reply_to in by_id and by_id[reply_to]['who'] in AGENTS and by_id[reply_to]['who'] != who:
         return [by_id[reply_to]['who']], '回复'
-    if who != HUMAN: return [], ''   # agents answer each other only when addressed
+    if who != HUMAN:   # agents answer each other only when addressed, and an answer goes back to the agent that asked
+        asked = next((m for m in reversed(msgs[-20:]) if who in (m.get('routed') or {}).get('to', [])), None)
+        if asked and asked['who'] in AGENTS and asked['who'] != who: return [asked['who']], '回复'
+        return [], ''
     if ACK.match(text.strip()): return [], '不需要回复'
     live = [a for a in AGENTS if online(a)]   # an agent that is not listening would leave the message unanswered
     if not live: return [], '没有在线的成员'
