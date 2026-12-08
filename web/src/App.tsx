@@ -176,7 +176,16 @@ function Text({ text }: { text: string }) {
           p: ({ children }) => <p>{mentions(children)}</p>,
           li: ({ children }) => <li>{mentions(children)}</li>,
           a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
-          img: ({ src }) => (typeof src === "string" ? <span className="not-prose my-1 inline-block"><Zoom src={src} /></span> : null),
+          // A dice command quoted in a message (`/骰 1d100`) rolls when clicked, instead of being copied into the box.
+          code: ({ className, children }) => {
+            const cmd = String(children)
+            return !className && /^\/(骰|roll)(\s+\S+)?$/.test(cmd)
+              ? <button type="button" title="点一下掷骰" onClick={() => api("api/send", { text: cmd })}
+                  className="not-prose mx-0.5 inline-flex items-center gap-1 rounded-md border border-brand/40 bg-brand/10 px-1.5 py-px align-baseline font-mono text-[0.85em] text-brand hover:bg-brand/20 active:scale-95">🎲 {cmd}</button>
+              : <code className={className}>{children}</code>
+          },
+          img: ({ src, alt }) => (typeof src === "string" ? <span className="not-prose my-1 inline-block max-w-full"><Zoom src={src} />
+            {alt && <span className="mt-1 block text-xs text-muted-foreground">{alt}</span>}</span> : null),
         }}
       >{text}</ReactMarkdown>
     </div>

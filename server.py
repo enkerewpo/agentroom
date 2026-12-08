@@ -793,6 +793,11 @@ class H(BaseHTTPRequestHandler):
             out = command(cmd) if cmd else None
             if out is not None:
                 m = post(who, d['text'], to=[]); post(SYSTEM, (f'执行 `{cmd}`：\n' if cmd != d['text'].strip() else '') + out)
+                if re.match(r'/(骰|roll)\b', cmd):   # a roll is a move in a game: whoever the person is playing with should see it
+                    targets, why = route(HUMAN, d['text'], mentions(d['text']))
+                    if why != DISPATCH and targets:
+                        with lock: append({'type': 'route', 'target': m['id'], 'to': targets, 'why': why})
+                        deliver(m, targets)
                 return self.send(200, m)
         if self.path == '/api/members/add' and who == HUMAN:
             try:
