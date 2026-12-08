@@ -339,6 +339,7 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
   const [error, setError] = useState("")
   const [reply, setReply] = useState<Msg | null>(null)
   const [quiet, setQuiet] = useState(false)   // “只发群里”：发出去但不叫任何智能体
+  const [secret, setSecret] = useState(false)   // 悄悄话：只有 @ 到的成员看得到
   const [route, setRoute] = useState<{ to: string[]; why: string; command?: string }>({ to: [], why: "" })
   const fileInput = useRef<HTMLInputElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
@@ -364,13 +365,15 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
         .catch((e) => { setError(`上传失败：${e.message || e}`); setPending((p) => p.filter((x) => x.key !== key)) })
     }
   }
+  const named = Object.keys(MEMBERS).filter((k) => k !== HUMAN && !MEMBERS[k].former && text.includes(`@${name(k)}`))
+  const whisper = secret && named.length > 0
   const send = async () => {
     const t = text.trim()
     if ((!t && !pending.length) || uploading) return
     const images = pending.filter((p) => p.kind !== "file").map((p) => p.url!)
     const attachments = pending.filter((p) => p.kind === "file").map((p) => ({ url: p.url!, name: p.name, size: p.size }))
-    const body = { who: HUMAN, text: t, images, attachments, reply_to: reply?.id, ...(quiet ? { to: [] } : {}) }
-    setText(""); setPending([]); setError(""); setReply(null); setQuiet(false)
+    const body = { who: HUMAN, text: t, images, attachments, reply_to: reply?.id, ...(quiet ? { to: [] } : {}), ...(whisper ? { whisper: named } : {}) }
+    setText(""); setPending([]); setError(""); setReply(null); setQuiet(false); setSecret(false)
     await fetch("api/send", { method: "POST", body: JSON.stringify(body) })
   }
   const pick = (id: string) => {
@@ -414,11 +417,14 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
           {(text.trim() || reply) && (
             <div className="flex items-center gap-2 px-3.5 pt-2 text-xs text-muted-foreground">
               <span className="truncate">
-                {route.command ? <>将执行 <code className="text-brand">{route.command}</code></> : quiet ? "只发到群里，不叫任何人" : route.to.length ? <>将交给 <b className="font-medium text-brand">{route.to.map(name).join("、")}</b>{route.why && ` · ${route.why}`}</> : (route.why ? `不叫任何人 · ${route.why}` : "不叫任何人")}
+                {route.command ? <>将执行 <code className="text-brand">{route.command}</code></> : whisper ? <>悄悄话给 <b className="font-medium text-brand">{named.map(name).join("、")}</b>，只有你们看得到</> : quiet ? "只发到群里，不叫任何人" : route.to.length ? <>将交给 <b className="font-medium text-brand">{route.to.map(name).join("、")}</b>{route.why && ` · ${route.why}`}</> : (route.why ? `不叫任何人 · ${route.why}` : "不叫任何人")}
               </span>
-              {route.to.length > 0 && (
-                <button onClick={() => setQuiet((q) => !q)} className="ml-auto shrink-0 rounded-full border px-2 py-0.5 hover:bg-accent">{quiet ? "改回自动" : "只发群里"}</button>
-              )}
+              <span className="ml-auto flex shrink-0 gap-1.5">
+                {named.length > 0 && !route.command && (
+                  <button onClick={() => setSecret((x) => !x)} className={`rounded-full border px-2 py-0.5 hover:bg-accent ${whisper ? "border-brand text-brand" : ""}`}>{whisper ? "公开发" : "悄悄话"}</button>)}
+                {route.to.length > 0 && !whisper && (
+                  <button onClick={() => setQuiet((q) => !q)} className="rounded-full border px-2 py-0.5 hover:bg-accent">{quiet ? "改回自动" : "只发群里"}</button>)}
+              </span>
             </div>
           )}
           <div className="flex items-end gap-1 p-1.5">

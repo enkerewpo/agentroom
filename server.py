@@ -614,7 +614,8 @@ def answer(a, batch):
         def line(b):
             r = by_id.get(b.get('reply_to'))
             quote = f"（回复第 {r['id']} 条 {names(r['who'])}：{r['text'][:60]}）" if r else ''
-            return f"[群聊第 {b['id']} 条, {names(b['who'])}]{quote} {b['text']}"
+            secret = f"（悄悄话，只发给 {'、'.join(names(x) for x in b['whisper'])}）" if b.get('whisper') and b['who'] != SYSTEM else ''
+            return f"[群聊第 {b['id']} 条, {names(b['who'])}]{secret}{quote} {b['text']}"
         roster = '；'.join(f"{names(k)}{'（' + setting(k, 'role') + '）' if setting(k, 'role') else ''}" for k in MEMBERS)
         mine = (f'你在群里的角色：{setting(a, "role")}。' if setting(a, 'role') else '') + (f'你现在的群昵称是“{shown(a)}”。' if setting(a, 'nick') else '')
         rules = CONF.get('rules', RULES).format(shared=SHARED)
@@ -662,7 +663,10 @@ def answer(a, batch):
                 if reply.strip('（）() ') == '不发': return
             reply = run_agent_commands(a, reply)
             if EMOJI_ONLY.match(reply): react(m['id'], reply, a)
-            elif reply and reply != '（略）': post(a, reply)
+            elif reply and reply != '（略）':
+                # 回答悄悄话也用悄悄话，免得把秘密说给全群；系统发来的定时任务照常公开回答。
+                wh = [x for x in (m['who'], *m['whisper']) if x != a] if m.get('whisper') and m['who'] != SYSTEM else None
+                post(a, reply, whisper=wh)
             elif not reply: post(SYSTEM, f'{name} 这次没有给出回复')
         except adapters.AdapterError as e:
             post(SYSTEM, f'{name}：{e}')
