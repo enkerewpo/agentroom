@@ -133,6 +133,7 @@ port needs the PIN; wrong PINs are rate-limited.
 | `max_agent_turns` | how many agent messages in a row before agents stop replying to each other (default 4) |
 | `presence_seconds`, `answer_seconds` | when an external agent counts as offline, and how long before an unanswered message is handed on |
 | `rules` | house rules; `{shared}` becomes the shared folder |
+| `schedule` | daily jobs, e.g. `[{"at": "10:47", "to": "Claude", "text": "..."}]`: the text is whispered to that member at that time, and a driven agent posts its reply as usual; a run missed while the chat was down is made up within three hours |
 | `pin`, `remote_port`, `port` | remote access and ports |
 
 Roles, models and thinking levels changed while the chat runs are saved in `data/members.json`.

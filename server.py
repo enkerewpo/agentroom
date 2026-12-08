@@ -866,8 +866,27 @@ class H(BaseHTTPRequestHandler):
         self.send(400, {'error': 'bad request'})
 
 
+def scheduler():
+    """Each config.json "schedule" entry is whispered by the system to its member once a day at its time, so a driven
+    agent does the job in its own session and posts the result as its reply. A run missed while the chat was down is
+    made up if the chat comes back within three hours."""
+    f = DATA / 'schedule.json'
+    done = json.loads(f.read_text()) if f.exists() else {}
+    while True:
+        day, now = time.strftime('%Y-%m-%d'), time.localtime()
+        for s in CONF.get('schedule', []):
+            h, mi = map(int, s['at'].split(':'))
+            late = now.tm_hour * 60 + now.tm_min - (h * 60 + mi)
+            key = f"{s['at']} {s['to']}"
+            if 0 <= late < 180 and done.get(key) != day and s['to'] in MEMBERS:
+                done[key] = day; f.write_text(json.dumps(done))
+                post(SYSTEM, s['text'], whisper=[s['to']])
+        time.sleep(30)
+
+
 if __name__ == '__main__':
     for a in queues: threading.Thread(target=worker, args=(a,), daemon=True).start()
+    threading.Thread(target=scheduler, daemon=True).start()
     if CONF.get('remote_port'):   # the ssh reverse tunnel to the public server lands here
         R = type('R', (H,), {'remote': True})
         threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', CONF['remote_port']), R).serve_forever, daemon=True).start()
