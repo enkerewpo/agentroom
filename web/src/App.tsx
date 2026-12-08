@@ -876,7 +876,7 @@ export default function App() {
         <div className="min-h-0 flex-1 overflow-y-auto p-4"><BoardView board={board} onEdit={() => setEditBoard(true)} /></div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="shrink-0 border-b bg-background/85 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+        <header className="shrink-0 border-b bg-background pt-[env(safe-area-inset-top)]">
           <div className={`${BAR} flex h-14 items-center gap-2`}>
             <div className="flex min-w-0 flex-1 flex-col">
               <h1 className="truncate text-base font-semibold">{title}</h1>
@@ -937,7 +937,7 @@ export default function App() {
       </div>
       {showMembers && (
         <Dialog open onOpenChange={setShowMembers}>
-          <DialogContent className="max-w-sm"><DialogTitle className="sr-only">成员</DialogTitle>
+          <DialogContent className="max-w-sm [&>*]:min-w-0"><DialogTitle className="sr-only">成员</DialogTitle>
             <MemberList status={status} activity={activity} now={now} onOpen={(id) => { setShowMembers(false); setEditing(id) }} onAdd={() => { setShowMembers(false); setAdding(true) }} />
           </DialogContent>
         </Dialog>)}

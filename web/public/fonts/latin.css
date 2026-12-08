@@ -1,0 +1,4 @@
+/* Latin faces of www.oscommunity.cn: DM Sans for text, DM Mono for code. Chinese comes from IBM Plex Sans SC. */
+@font-face { font-family: "DM Sans"; font-style: normal; font-weight: 100 1000; font-display: swap; src: url("dm-sans/normal.woff2") format("woff2"); }
+@font-face { font-family: "DM Sans"; font-style: italic; font-weight: 100 1000; font-display: swap; src: url("dm-sans/italic.woff2") format("woff2"); }
+@font-face { font-family: "DM Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("dm-mono/regular.woff2") format("woff2"); }
