@@ -9,7 +9,7 @@
 智能体的工具调用和推理只会出现在实时状态行里，聊天记录只收最终回复。
 没有适配器的智能体是“外接”的：它通过 HTTP API 或 mcp_chat.py 自己加入。
 """
-import functools, json, os, re, shlex, shutil, signal, subprocess, tempfile, threading, time
+import functools, json, os, re, shlex, shutil, signal, subprocess, tempfile, threading, time, uuid
 from pathlib import Path
 
 
@@ -71,7 +71,7 @@ class Adapter:
     def _spawn(self, cmd, timeout, env=None):
         """启动智能体的 CLI；模型服务卡住时由看门狗杀掉它。"""
         self.cancelled = False
-        self.proc = subprocess.Popen(cmd, cwd=self.conf.get('cwd') or None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen(cmd, cwd=os.path.expanduser(self.conf.get('cwd') or '') or None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
         watchdog = threading.Timer(timeout, self._kill); watchdog.start()
         return self.proc, watchdog
@@ -115,14 +115,16 @@ class Codex(Adapter):
         c, timeout = self.conf, self.conf.get('timeout', 180)
         with tempfile.TemporaryDirectory() as t:
             out = Path(t) / 'out.md'
-            cmd = ['codex', 'exec', 'resume', c['session'], '--json', *[x for p in images for x in ('-i', p)],
+            head = ['codex', 'exec', 'resume', c['session']] if c.get('session') else ['codex', 'exec']   # 没有会话时开一个新的
+            cmd = [*head, '--json', *[x for p in images for x in ('-i', p)],
                    '-c', f'model_reasoning_effort="{c.get("effort", "low")}"', '-c', f'sandbox_mode="{c.get("sandbox", "read-only")}"',
                    '--skip-git-repo-check', '-o', str(out), prompt]
-            if c.get('model'): cmd[4:4] = ['-m', c['model']]
+            if c.get('model'): cmd[len(head):len(head)] = ['-m', c['model']]
             p, watchdog = self._spawn(cmd, timeout)
             for line in p.stdout:
                 try: ev = json.loads(line)
                 except ValueError: continue
+                if ev.get('type') == 'thread.started' and not c.get('session'): c['session'] = ev.get('thread_id')
                 item = ev.get('item') or {}
                 if item.get('type') in self.PHASES: on_phase(self.PHASES[item['type']])
                 if ev.get('type') != 'item.started': continue
@@ -172,7 +174,9 @@ class ClaudeCode(Adapter):
 
     def run(self, prompt, images, on_phase, on_activity):
         c, timeout = self.conf, self.conf.get('timeout', 300)
-        cmd = ['claude', '-p', '--resume', c['session'], '--output-format', 'stream-json', '--verbose',
+        new = not c.get('session')
+        if new: c['session'] = str(uuid.uuid4())   # 没有会话时用一个新 id 开会话
+        cmd = ['claude', '-p', '--session-id' if new else '--resume', c['session'], '--output-format', 'stream-json', '--verbose',
                '--permission-mode', c.get('permission_mode', 'plan'), *c.get('args', []), prompt]
         if c.get('model'): cmd[2:2] = ['--model', c['model']]
         if c.get('effort'): cmd[2:2] = ['--effort', c['effort']]
@@ -253,6 +257,7 @@ class Dsh(Adapter):
             try: ev = json.loads(line)
             except ValueError: continue
             t = ev.get('type')
+            if t == 'session' and not c.get('session'): c['session'] = ev.get('sessionId')   # 没给会话时 dsh 开了新会话
             if t == 'thinking': on_phase('思考中')
             elif t == 'text': on_phase('撰写回复')
             elif t and t.startswith('tool'):

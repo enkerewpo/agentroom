@@ -126,7 +126,16 @@ def add_member(spec):
     for k in ('avatar', 'role', 'about_keywords'):
         if spec.get(k): m[k] = spec[k]
     if spec.get('adapter', {}).get('type'): m['adapter'] = spec['adapter']
-    if m.get('adapter'): adapters.make(m['adapter'])   # 类型未知时尽早报错
+    if m.get('adapter'):
+        ad = m['adapter'] = dict(m['adapter'])
+        same = next((k for k, x in MEMBERS.items() if ad.get('session') and (x.get('adapter') or {}).get('session') == ad['session']), None)
+        if same: raise ValueError(f'这个会话已经是 {shown(same)} 在用，两个成员共用一个会话会互相打断')
+        if ad.get('session') and not ad.get('cwd'):   # CLI 只能在会话当初的工作目录里找到它
+            ad['cwd'] = next((x['project'] for x in adapters.make(ad).sessions()
+                              if x['id'] == ad['session'] and str(x.get('project')).startswith(('/', '~'))), None)
+        if not ad.get('cwd'):   # 新会话有自己的工作目录
+            ad['cwd'] = str(DATA / 'workspaces' / mid); Path(ad['cwd']).mkdir(parents=True, exist_ok=True)
+        adapters.make(ad)   # 类型未知时尽早报错
     with lock:
         MEMBERS[mid] = m; AGENTS.append(mid)
         status[mid] = {'busy': False, 'phase': '', 'since': 0}; activity[mid] = deque(maxlen=8)
@@ -635,6 +644,8 @@ def answer(a, batch):
         activity[a].clear()
         try:
             reply = ad.run(prompt, pics if ad.sees_images else [], lambda ph: status[a].update(phase=ph), lambda t: act(a, t))
+            if ad.conf.get('session') != conf.get('session'):   # 这次运行新开了会话：记下来，下次接着用
+                conf['session'] = ad.conf['session']; save_conf()
             reply = re.sub(r'^\s*\[' + re.escape(name) + r'\]\s*', '', reply, flags=re.I).strip()
             # 智能体思考时可能有人（通常是人）说了话：把变化给它看，让它保留、修改或放弃草稿。
             # 只做一次，这样群里再热闹也不会让智能体一直答不出来。
@@ -742,7 +753,7 @@ class H(BaseHTTPRequestHandler):
             st = LOG.stat() if LOG.exists() else None
             ver = f'{st.st_size}-{st.st_mtime_ns}' if st else '0'
             body = {'title': CONF.get('title', '群聊'), 'default_agent': CONF.get('default_agent'),
-                    'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED), 'board': board,
+                    'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED), 'app_dir': str(HERE), 'port': CONF.get('port', 8791), 'board': board,
                     'adapter_types': sorted(adapters.ADAPTERS), 'members': members, 'commands': [{'name': c, 'usage': u, 'about': d} for c, _, u, d in COMMANDS], 'status': status,
                     'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time(), 'ver': ver}
             if q.get('v', [''])[0] != ver: body['messages'] = [x for x in state() if visible(x, viewer)]
@@ -751,7 +762,12 @@ class H(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs, urlparse
             t = parse_qs(urlparse(self.path).query).get('type', [''])[0]
             if t not in adapters.ADAPTERS: return self.send(400, {'error': 'type'})
-            return self.send(200, adapters.make({'type': t}).sessions()[:30])
+            used = {(x.get('adapter') or {}).get('session'): shown(k) for k, x in MEMBERS.items() if x.get('adapter')}
+            out = adapters.make({'type': t}).sessions()[:30]
+            for x in out:
+                if str(x.get('title', '')).startswith(('（群成员：', '（你上次发言以来')): x['title'] = '群聊开的会话'   # 否则标题是群聊发给它的整段提示
+                if x['id'] in used: x['title'] = f"{used[x['id']]} 在用 · {x['title']}"
+            return self.send(200, out)
         if path == '/api/route':   # 如果人现在发出这条，会问谁；输入框会显示出来
             from urllib.parse import parse_qs, urlparse
             q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}

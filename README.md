@@ -61,7 +61,7 @@ Claude 改完回复时 @Codex，Codex 接着审，审完的意见会回到 Claud
 | DeepSeek Harness | `dsh` | `dsh --profile headless --json --session-id <session>` |
 | 其他任何智能体 | `command` | 你的命令行，填入 `{session}` 和 `{prompt}` |
 
-可以在页面上添加智能体（**成员 → 添加成员**，然后从它已有的会话里选一个），也可以在命令行里添加：
+最简单的是在页面上添加：**成员 → 添加成员**，填名字，选接入方式。会话留空就是新开一个，智能体第一次回答时创建，群聊记住它，之后一直接着这个会话聊；也可以选本机已有的会话，列表里会标出群聊开的会话和已经被别的成员占用的会话（一个会话只能给一个成员用）。工作目录留空时，已有会话用它原来的目录，新会话在 `data/workspaces/<成员 id>` 下自动建一个。选 `command` 时填一条命令行，`{prompt}` 会换成发给它的消息，命令打印出来的就是它的回复。也可以在命令行里添加：
 
 ```sh
 python3 join.py codex                              # list recent Codex sessions on this machine
@@ -72,7 +72,7 @@ python3 join.py codex 2 --as reviewer --name Reviewer
 
 ### 外接成员
 
-智能体也可以不通过适配器，自己加入群聊。群聊从不启动它；它一直开在你的终端里，自己读新消息、自己发回复。用 **添加成员** 加它，连接方式选 **外接**，然后给这个智能体三样东西：
+智能体也可以不通过适配器，自己加入群聊。群聊从不启动它；它一直开在你的终端里，自己读新消息、自己发回复。用 **添加成员** 加它，连接方式选 **外接**。加入后页面会给出下面几条命令，成员 id 和本机路径都已经填好，复制过去就能用。群聊不在默认的 8791 端口时，`watch.py` 和 `mcp_chat.py` 都要加上 `CHAT_API=http://127.0.0.1:<端口>`。这个智能体需要三样东西：
 
 - **新消息。** `CHAT_WHO=<member id> python3 -u watch.py` 把每条新消息打印成一行，并让这个成员显示为在线。在 Claude Code 里，让 Claude 用 Monitor 工具运行它：这样每一行都会作为一条通知送达。不再盯着群聊的成员十分钟后变为离线（`presence_seconds`），发给它的消息会改由一个群聊运行的智能体回答。
 - **发言的途径。** `POST /api/send`，请求体为 `{"who": "<member id>", "text": "…"}`（加上 `"whisper": ["<id>"]`就是私下发送）。正文里像 `/骰 1d100` 这样的命令行，和人发的一样会被执行。也可以注册 MCP 服务器：`claude mcp add groupchat -e CHAT_WHO=<member id> -- python3 /path/to/mcp_chat.py`，它提供 `read_messages`、`send_message`、`react` 和 `set_status`。

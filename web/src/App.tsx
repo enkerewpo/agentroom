@@ -23,7 +23,7 @@ type Member = { id: string; name: string; human: boolean; driven: boolean; avata
   session?: string | null; keywords?: string[]; online?: boolean; model_default?: string | null; effort_default?: string | null; base_name?: string | null }
 type Command = { name: string; usage: string; about: string }
 type FileRef = { url: string; name: string; size: number }
-type Group = { title: string; default_agent?: string; rules: string; shared_dir: string; adapter_types: string[] }
+type Group = { title: string; default_agent?: string; rules: string; shared_dir: string; app_dir: string; port: number; adapter_types: string[] }
 type Board = { title?: string; text?: string; image?: string; by?: string; at?: string }
 type Status = { busy: boolean; phase: string; since: number }
 type Act = { ts: string; text: string }
@@ -629,8 +629,9 @@ const sessionOptions = (list: Session[]): Option[] => list.map((x) => ({
   hint: [ago(x.updated), x.title ? tailPath(x.project) : "", x.id.replace(/^session-/, "").slice(0, 8)].filter(Boolean).join(" · "),
 }))
 
-function AddMemberDialog({ types, onClose }: { types: string[]; onClose: () => void }) {
-  const [form, setForm] = useState({ name: "", type: types[0] ?? "", session: "", cwd: "", role: "" })
+function AddMemberDialog({ types, appDir, port, onClose }: { types: string[]; appDir: string; port: number; onClose: () => void }) {
+  const [form, setForm] = useState({ name: "", type: types[0] ?? "", session: "", cwd: "", cmd: "", role: "" })
+  const [joined, setJoined] = useState("")   // 刚加入的外接成员的 id：接着显示它的接入步骤
   const [sessions, setSessions] = useState<Session[]>([]), [avatar, setAvatar] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false)
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }))
   useEffect(() => {
@@ -640,11 +641,15 @@ function AddMemberDialog({ types, onClose }: { types: string[]; onClose: () => v
   const upload = (f: File) => fetch("api/upload", { method: "POST", headers: { "Content-Type": f.type }, body: f }).then((r) => r.json()).then((j) => setAvatar(j.url)).catch(() => setErr("头像上传失败"))
   const submit = () => {
     if (!form.name.trim()) return setErr("要填名字")
-    if (form.type !== "external" && !form.session.trim()) return setErr("要选或填一个会话")
+    if (form.type === "command" && !form.cmd.trim()) return setErr("要填命令行")
     setBusy(true)
-    const adapter = form.type === "external" ? undefined : { type: form.type, session: form.session.trim(), ...(form.cwd.trim() ? { cwd: form.cwd.trim() } : {}) }
-    api("api/members/add", { member: { name: form.name, role: form.role, adapter, avatar_upload: avatar || undefined } }).then(onClose).catch((e) => { setErr(String(e.message || e)); setBusy(false) })
+    // 会话留空时，智能体第一次回答会开一个新会话，群聊会记住它。
+    const adapter = form.type === "external" ? undefined : { type: form.type, session: form.session.trim(),
+      ...(form.cwd.trim() ? { cwd: form.cwd.trim() } : {}), ...(form.type === "command" ? { cmd: form.cmd.trim() } : {}) }
+    api("api/members/add", { member: { name: form.name, role: form.role, adapter, avatar_upload: avatar || undefined } })
+      .then((j) => (form.type === "external" ? setJoined(j.id) : onClose())).catch((e) => { setErr(String(e.message || e)); setBusy(false) })
   }
+  if (joined) return <ExternalSteps id={joined} name={form.name} appDir={appDir} port={port} onClose={onClose} />
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
       <DialogContent className="max-w-md sm:max-w-md [&>*]:min-w-0">
@@ -659,15 +664,44 @@ function AddMemberDialog({ types, onClose }: { types: string[]; onClose: () => v
         <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">接入方式
           <Segments value={form.type} onChange={(v) => { set("type", v); set("session", "") }}
             options={[...types.map((t) => ({ value: t, label: t })), { value: "external", label: "外接", hint: "成员自己运行，通过 API 或 MCP 接入" }]} />
-          {form.type === "external" && <span>外接成员自己一直运行，自己读写群聊；见 README 的“外接成员”。</span>}</div>
+          {form.type === "external" && <span>外接成员自己一直运行，自己读写群聊。加入后会给出接入命令。</span>}</div>
         {form.type !== "external" && <>
-          <div className="flex flex-col gap-1 text-xs text-muted-foreground">会话
-            <Combo value={form.session} onChange={(v) => set("session", v)} options={sessionOptions(sessions)} custom placeholder="选择本机已有的会话，或输入会话 id" empty="本机没有这种会话" /></div>
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">工作目录（可选）<input value={form.cwd} onChange={(e) => set("cwd", e.target.value)} placeholder="/path/to/workdir" className={FIELD} /></label>
+          {form.type !== "command" && <div className="flex flex-col gap-1 text-xs text-muted-foreground">会话
+            <Combo value={form.session} onChange={(v) => set("session", v)} options={sessionOptions(sessions)} custom placeholder="留空就新开一个会话；也可以选本机已有的会话" empty="本机没有这种会话，留空会新开一个" /></div>}
+          {form.type === "command" && <label className="flex flex-col gap-1 text-xs text-muted-foreground">命令行
+            <input value={form.cmd} onChange={(e) => set("cmd", e.target.value)} placeholder="mytool chat {prompt}" className={`${FIELD} font-mono`} />
+            <span>{"{prompt}"} 换成发给它的消息；命令打印出来的就是它的回复。</span></label>}
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">工作目录（可选）<input value={form.cwd} onChange={(e) => set("cwd", e.target.value)} placeholder="留空：已有会话用原来的目录，新会话自动建一个" className={FIELD} /></label>
         </>}
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">角色<textarea value={form.role} onChange={(e) => set("role", e.target.value)} rows={2} className={FIELD} /></label>
         {err && <p className="text-xs text-destructive">{err}</p>}
         <Button onClick={submit} disabled={busy} className="bg-brand text-brand-foreground hover:bg-brand/90">加入群聊</Button>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// 外接成员加入后的接入步骤：命令里已经填好它的成员 id 和本机路径，复制过去就能用。
+function ExternalSteps({ id, name, appDir, port, onClose }: { id: string; name: string; appDir: string; port: number; onClose: () => void }) {
+  const url = `http://127.0.0.1:${port}`, env = `CHAT_WHO=${id}` + (port === 8791 ? "" : ` CHAT_API=${url}`)
+  const steps = [
+    ["收消息：在它的终端里运行（Claude Code 里让它用 Monitor 工具运行），每条新消息打印一行，同时让它显示为在线", `${env} python3 -u ${appDir}/watch.py`],
+    ["发言：注册群聊的 MCP 服务器，它就有 read_messages、send_message、react、set_status 这几个工具", `claude mcp add groupchat ${env.split(" ").map((e) => "-e " + e).join(" ")} -- python3 ${appDir}/mcp_chat.py`],
+    ["或者直接调 HTTP 接口发言", `curl --noproxy '*' -X POST ${url}/api/send -d '{"who": "${id}", "text": "大家好"}'`],
+  ]
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
+      <DialogContent className="max-w-lg sm:max-w-lg [&>*]:min-w-0">
+        <DialogTitle>{name} 已加入，接下来让它连上群聊</DialogTitle>
+        {steps.map(([what, cmd]) => (
+          <div key={cmd} className="flex flex-col gap-1 text-xs text-muted-foreground">{what}
+            <div className="flex items-start gap-2 rounded-lg border bg-muted/50 p-2">
+              <code className="min-w-0 flex-1 break-all font-mono text-[12px] text-foreground">{cmd}</code>
+              <button onClick={() => navigator.clipboard?.writeText(cmd)} className="shrink-0 rounded-md border px-2 py-0.5 hover:bg-accent">复制</button>
+            </div>
+          </div>))}
+        <p className="text-xs text-muted-foreground">十分钟没有在收消息的外接成员会显示为离线，找它的消息改由群聊运行的智能体回答。</p>
+        <Button onClick={onClose} className="bg-brand text-brand-foreground hover:bg-brand/90">好了</Button>
       </DialogContent>
     </Dialog>
   )
@@ -775,7 +809,7 @@ export default function App() {
   const [now, setNow] = useState(0)
   const [activity, setActivity] = useState<Record<string, Act[]>>({})
   const [needLogin, setNeedLogin] = useState(false)
-  const [group, setGroup] = useState<Group>({ title: "群聊", rules: "", shared_dir: "", adapter_types: [] })
+  const [group, setGroup] = useState<Group>({ title: "群聊", rules: "", shared_dir: "", app_dir: "", port: 8791, adapter_types: [] })
   const [editing, setEditing] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [settings, setSettings] = useState(false)
@@ -817,7 +851,7 @@ export default function App() {
       setBoard((b) => (JSON.stringify(b) === JSON.stringify(r.board ?? {}) ? b : r.board ?? {}))
       setTitle(r.title); document.title = r.title
       setGroup((g) => (g.title === r.title && g.rules === r.rules && g.default_agent === r.default_agent ? g
-        : { title: r.title, default_agent: r.default_agent, rules: r.rules, shared_dir: r.shared_dir, adapter_types: r.adapter_types ?? [] }))
+        : { title: r.title, default_agent: r.default_agent, rules: r.rules, shared_dir: r.shared_dir, app_dir: r.app_dir ?? "", port: r.port ?? 8791, adapter_types: r.adapter_types ?? [] }))
       const ag = r.members.filter((m: Member) => !m.human && !m.former).map((m: Member) => m.id)
       setAgents((a) => (a.join() === ag.join() ? a : ag))
       // 只有聊天记录变了才会发来消息。没变的消息保留旧对象，这样 memo 过的行不会重新渲染。
@@ -953,7 +987,7 @@ export default function App() {
           </DialogContent>
         </Dialog>)}
       {editBoard && <BoardDialog board={board} onClose={() => setEditBoard(false)} />}
-      {adding && <AddMemberDialog types={group.adapter_types} onClose={() => setAdding(false)} />}
+      {adding && <AddMemberDialog types={group.adapter_types} appDir={group.app_dir} port={group.port} onClose={() => setAdding(false)} />}
       {settings && <SettingsDialog group={group} agents={agents} onClose={() => setSettings(false)} />}
     </TooltipProvider>
   )
