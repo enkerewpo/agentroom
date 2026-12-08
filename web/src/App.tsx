@@ -20,7 +20,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 type Msg = { id: number; who: string; text: string; ts: string; day?: string; mentions?: string[]; images?: string[]; reply_to?: number; files?: FileRef[]; routed?: { to: string[]; why: string }; whisper?: string[]; reactions: Record<string, string[]> }
 type Member = { id: string; name: string; human: boolean; driven: boolean; avatar: string | null; former?: boolean
   adapter?: string | null; role?: string | null; model?: string | null; effort?: string | null; models?: string[]; efforts?: string[]; catalog?: { id: string; name: string; efforts?: string[] }[]
-  session?: string | null; keywords?: string[]; online?: boolean; model_default?: string | null; effort_default?: string | null; base_name?: string | null }
+  session?: string | null; keywords?: string[]; online?: boolean; model_default?: string | null; effort_default?: string | null; base_name?: string | null; permission?: string | null }
 type Command = { name: string; usage: string; about: string }
 type FileRef = { url: string; name: string; size: number }
 type Group = { title: string; default_agent?: string; rules: string; shared_dir: string; app_dir: string; port: number; adapter_types: string[] }
@@ -32,6 +32,8 @@ type Act = { ts: string; text: string }
 let MEMBERS: Record<string, Member> = {}
 let COMMANDS: Command[] = []
 let HUMAN = ""
+// 每种接入方式可选的权限（只读、可以改文件……），没有的接入方式不在里面
+let PERMS: Record<string, { default: string; options: [string, string][] }> = {}
 const EMOJIS = ["👍", "✅", "👀", "❤️", "🤔", "🎉"]
 const name = (who: string) => MEMBERS[who]?.name ?? who
 // 上传的图片有服务器做的小图供列表使用；远程图片原样使用。
@@ -525,15 +527,15 @@ function MemberList({ status, activity, now, onOpen, onAdd }: { status: Record<s
 function MemberDialog({ id, st, acts, now, onClose }: { id: string | null; st?: Status; acts: Act[]; now: number; onClose: () => void }) {
   const m = id ? MEMBERS[id] : undefined
   const [role, setRole] = useState(""), [model, setModel] = useState(""), [effort, setEffort] = useState(""), [session, setSession] = useState(""), [err, setErr] = useState(""), [sure, setSure] = useState(false)
-  const [sessions, setSessions] = useState<Session[]>([])
+  const [sessions, setSessions] = useState<Session[]>([]), [perm, setPerm] = useState("")
   useEffect(() => {
     if (!m) return
-    setRole(m.role ?? ""); setModel(m.model ?? ""); setEffort(m.effort ?? ""); setSession(m.session ?? ""); setErr(""); setSure(false); setSessions([])
+    setRole(m.role ?? ""); setModel(m.model ?? ""); setEffort(m.effort ?? ""); setSession(m.session ?? ""); setPerm(m.permission ?? ""); setErr(""); setSure(false); setSessions([])
     if (m.driven && m.adapter) fetch(`api/sessions?type=${m.adapter}`).then((r) => r.json()).then((x) => Array.isArray(x) && setSessions(x)).catch(() => {})
   }, [id])   // eslint-disable-line
   if (!m) return null
   // "" 表示自动：服务器会为每条消息选用配置的默认值（以提示形式显示）。
-  const save = () => api("api/member", { member: id, role, ...(m.driven ? { model, effort, ...(session && session !== m.session ? { session } : {}) } : {}) })
+  const save = () => api("api/member", { member: id, role, ...(m.driven ? { model, effort, ...(session && session !== m.session ? { session } : {}), ...(perm && perm !== m.permission ? { permission: perm } : {}) } : {}) })
     .then(onClose).catch((e) => setErr(String(e.message || e)))
   const levels = (model && m.catalog?.find((y) => y.id === model)?.efforts) || m.efforts || []
   const sessOpts = sessionOptions(sessions.some((x) => x.id === m.session) || !m.session ? sessions : [{ id: m.session, title: "当前会话" }, ...sessions])
@@ -550,6 +552,8 @@ function MemberDialog({ id, st, acts, now, onClose }: { id: string | null; st?: 
           <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">思考强度
             <Segments value={effort} onChange={setEffort} options={[{ value: "", label: "自动", hint: m.effort_default ?? undefined }, ...levels.map((x) => ({ value: x, label: x }))]} />
             {!effort && m.effort_default && <span>自动时：{m.effort_default}</span>}</div>
+          {m.adapter && PERMS[m.adapter] && <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">权限
+            <Segments value={perm} onChange={setPerm} options={PERMS[m.adapter].options.map(([v, l]) => ({ value: v, label: l, hint: v }))} /></div>}
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">会话
             <Combo value={session} onChange={setSession} options={sessOpts} placeholder="选择会话" empty="本机没有这种会话" /></div>
         </>}
@@ -636,7 +640,7 @@ const sessionOptions = (list: Session[]): Option[] => list.map((x) => ({
 }))
 
 function AddMemberDialog({ types, appDir, port, onClose }: { types: string[]; appDir: string; port: number; onClose: () => void }) {
-  const [form, setForm] = useState({ name: "", type: types[0] ?? "", session: "", cwd: "", cmd: "", role: "" })
+  const [form, setForm] = useState({ name: "", type: types[0] ?? "", session: "", cwd: "", cmd: "", role: "", permission: "" })
   const [joined, setJoined] = useState("")   // 刚加入的外接成员的 id：接着显示它的接入步骤
   const [sessions, setSessions] = useState<Session[]>([]), [avatar, setAvatar] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false)
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }))
@@ -651,7 +655,7 @@ function AddMemberDialog({ types, appDir, port, onClose }: { types: string[]; ap
     setBusy(true)
     // 会话留空时，智能体第一次回答会开一个新会话，群聊会记住它。
     const adapter = form.type === "external" ? undefined : { type: form.type, session: form.session.trim(),
-      ...(form.cwd.trim() ? { cwd: form.cwd.trim() } : {}), ...(form.type === "command" ? { cmd: form.cmd.trim() } : {}) }
+      ...(form.cwd.trim() ? { cwd: form.cwd.trim() } : {}), ...(form.type === "command" ? { cmd: form.cmd.trim() } : {}), ...(form.permission ? { permission: form.permission } : {}) }
     api("api/members/add", { member: { name: form.name, role: form.role, adapter, avatar_upload: avatar || undefined } })
       .then((j) => (form.type === "external" ? setJoined(j.id) : onClose())).catch((e) => { setErr(String(e.message || e)); setBusy(false) })
   }
@@ -668,7 +672,7 @@ function AddMemberDialog({ types, appDir, port, onClose }: { types: string[]; ap
           <label className="flex flex-1 flex-col gap-1 text-xs text-muted-foreground">名字<input value={form.name} onChange={(e) => set("name", e.target.value)} className={FIELD} /></label>
         </div>
         <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">接入方式
-          <Segments value={form.type} onChange={(v) => { set("type", v); set("session", "") }}
+          <Segments value={form.type} onChange={(v) => { set("type", v); set("session", ""); set("permission", "") }}
             options={[...types.map((t) => ({ value: t, label: t })), { value: "external", label: "外接", hint: "成员自己运行，通过 API 或 MCP 接入" }]} />
           {form.type === "external" && <span>外接成员自己一直运行，自己读写群聊。加入后会给出接入命令。</span>}</div>
         {form.type !== "external" && <>
@@ -677,6 +681,10 @@ function AddMemberDialog({ types, appDir, port, onClose }: { types: string[]; ap
           {form.type === "command" && <label className="flex flex-col gap-1 text-xs text-muted-foreground">命令行
             <input value={form.cmd} onChange={(e) => set("cmd", e.target.value)} placeholder="mytool chat {prompt}" className={`${FIELD} font-mono`} />
             <span>{"{prompt}"} 换成发给它的消息；命令打印出来的就是它的回复。</span></label>}
+          {PERMS[form.type] && <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">权限
+            <Segments value={form.permission || PERMS[form.type].default} onChange={(v) => set("permission", v)}
+              options={PERMS[form.type].options.map(([v, l]) => ({ value: v, label: l, hint: v }))} />
+            <span>一起写代码时选“可以改文件”或“可以改工作目录”；以后可以在成员设置里改。</span></div>}
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">工作目录（可选）<input value={form.cwd} onChange={(e) => set("cwd", e.target.value)} placeholder="留空：已有会话用原来的目录，新会话自动建一个" className={FIELD} /></label>
         </>}
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">角色<textarea value={form.role} onChange={(e) => set("role", e.target.value)} rows={2} className={FIELD} /></label>
@@ -854,6 +862,7 @@ export default function App() {
       MEMBERS = Object.fromEntries(r.members.map((m: Member) => [m.id, m]))
       HUMAN = r.members.find((m: Member) => m.human)?.id ?? ""
       COMMANDS = r.commands ?? []
+      PERMS = r.permissions ?? {}
       setBoard((b) => (JSON.stringify(b) === JSON.stringify(r.board ?? {}) ? b : r.board ?? {}))
       setTitle(r.title); document.title = r.title
       setGroup((g) => (g.title === r.title && g.rules === r.rules && g.default_agent === r.default_agent ? g

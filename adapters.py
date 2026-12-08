@@ -32,6 +32,7 @@ class AdapterError(Exception):
 
 class Adapter:
     sees_images = False   # run() 是否把图片直接交给模型（否则把图片路径写进提示）
+    PERMISSION = None   # 权限设置：(config 里的键, 默认值, [(值, 给人看的说明)])；None 表示这个 CLI 没有可选的权限
 
     def catalog(self):
         """这个 CLI 提供的模型，从 CLI 自己的数据读取：[{'id', 'name', 'efforts'}]。CLI 接受的其他名字照样可用；
@@ -86,6 +87,7 @@ class Adapter:
 class Codex(Adapter):
     """OpenAI Codex CLI：`codex exec resume <session> --json`；最后一条智能体消息用 -o 写进文件。"""
     sees_images = True
+    PERMISSION = ('sandbox', 'read-only', [('read-only', '只读'), ('workspace-write', '可以改工作目录'), ('danger-full-access', '不限制')])
 
     @_cached(600)
     def catalog(self):
@@ -117,7 +119,7 @@ class Codex(Adapter):
             out = Path(t) / 'out.md'
             head = ['codex', 'exec', 'resume', c['session']] if c.get('session') else ['codex', 'exec']   # 没有会话时开一个新的
             cmd = [*head, '--json', *[x for p in images for x in ('-i', p)],
-                   '-c', f'model_reasoning_effort="{c.get("effort", "low")}"', '-c', f'sandbox_mode="{c.get("sandbox", "read-only")}"',
+                   '-c', f'model_reasoning_effort="{c.get("effort", "low")}"', '-c', f'sandbox_mode="{c.get("sandbox") or "read-only"}"',
                    '--skip-git-repo-check', '-o', str(out), prompt]
             if c.get('model'): cmd[len(head):len(head)] = ['-m', c['model']]
             p, watchdog = self._spawn(cmd, timeout)
@@ -142,6 +144,7 @@ class Codex(Adapter):
 class ClaudeCode(Adapter):
     """Anthropic Claude Code CLI：`claude -p --resume <session> --output-format stream-json`。
     它没有图片参数，所以图片路径写进提示，由 Claude 用 Read 工具打开。"""
+    PERMISSION = ('permission_mode', 'plan', [('plan', '只读'), ('acceptEdits', '可以改文件'), ('auto', '自动判断'), ('bypassPermissions', '不限制')])
 
     @_cached(600)
     def catalog(self):
@@ -177,7 +180,7 @@ class ClaudeCode(Adapter):
         new = not c.get('session')
         if new: c['session'] = str(uuid.uuid4())   # 没有会话时用一个新 id 开会话
         cmd = ['claude', '-p', '--session-id' if new else '--resume', c['session'], '--output-format', 'stream-json', '--verbose',
-               '--permission-mode', c.get('permission_mode', 'plan'), *c.get('args', []), prompt]
+               '--permission-mode', c.get('permission_mode') or 'plan', *c.get('args', []), prompt]
         if c.get('model'): cmd[2:2] = ['--model', c['model']]
         if c.get('effort'): cmd[2:2] = ['--effort', c['effort']]
         p, watchdog = self._spawn(cmd, timeout)
@@ -204,6 +207,7 @@ class Dsh(Adapter):
     """DeepSeek Harness：`dsh --profile headless --json --session-id <id>`；final 事件带着回复文字。
     headless 配置自带的凭据插件是关着的，所以 dsh-headless.patch.yml 把它打开，运行时使用 dsh 网页 Models 页面
     保存的 API key。代理变量会被去掉：DeepSeek 的流式输出在某些代理后面会断。"""
+    PERMISSION = ('permission_mode', 'read-only', [('read-only', '只读'), ('workspace-write', '可以改工作目录'), ('auto', '自动判断')])
     PROXY = ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy')
 
     @_cached(600)
@@ -249,7 +253,7 @@ class Dsh(Adapter):
                   f"    model: {c.get('model') or 'deepseek-flash'}\n    reasoningEffort: {c.get('effort') or 'high'}\n")
         tmp.close(); extra = ['--patch', tmp.name]
         cmd = ['dsh', '--profile', 'headless', '--patch', str(patch), *extra, '--json', *(['--session-id', c['session']] if c.get('session') else []),
-               *(['--permission-mode', c['permission_mode']] if c.get('permission_mode') else []), prompt]
+               '--permission-mode', c.get('permission_mode') or 'read-only', prompt]
         env = {k: v for k, v in os.environ.items() if k not in self.PROXY}
         p, watchdog = self._spawn(cmd, timeout, env)
         reply, error = '', None

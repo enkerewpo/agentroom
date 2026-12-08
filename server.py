@@ -128,6 +128,8 @@ def add_member(spec):
     if spec.get('adapter', {}).get('type'): m['adapter'] = spec['adapter']
     if m.get('adapter'):
         ad = m['adapter'] = dict(m['adapter'])
+        perm = ad.pop('permission', None)
+        if perm: set_permission(ad, perm)
         same = next((k for k, x in MEMBERS.items() if ad.get('session') and (x.get('adapter') or {}).get('session') == ad['session']), None)
         if same: raise ValueError(f'这个会话已经是 {shown(same)} 在用，两个成员共用一个会话会互相打断')
         if ad.get('session') and not ad.get('cwd'):   # CLI 只能在会话当初的工作目录里找到它
@@ -144,6 +146,25 @@ def add_member(spec):
             threading.Thread(target=worker, args=(mid,), daemon=True).start()
         save_conf()
     return m
+
+
+def set_permission(conf, value):
+    """把页面上选的权限写进适配器配置里这个 CLI 自己的键（Claude Code 的 permission_mode、Codex 的 sandbox……）。"""
+    key, _, options = adapters.make(conf).PERMISSION or (None, None, [])
+    if value not in [v for v, _ in options]: raise ValueError(f'{conf.get("type")} 没有这个权限：{value}')
+    conf[key] = value
+
+
+def allowed(conf):
+    """告诉智能体它在这里能做什么，和页面上选的权限一致。"""
+    p = adapters.ADAPTERS[conf['type']].PERMISSION
+    if not p or 'instructions' in conf: return ''   # 自己写了说明的成员以说明为准
+    label = dict(p[2]).get(permission(conf), permission(conf))
+    return f'\n（你在这里的权限：{label}。' + ('只读文件，不要改动。）' if permission(conf) in ('plan', 'read-only') else '需要时可以改工作目录里的文件。）')
+
+def permission(conf):
+    p = adapters.ADAPTERS[conf['type']].PERMISSION
+    return conf.get(p[0]) or p[1] if p else None
 
 
 def remove_member(mid):
@@ -523,7 +544,7 @@ def react(target, emoji, who):
     with lock: append({'type': 'react', 'target': int(target), 'emoji': emoji, 'who': who, 'ts': time.strftime('%H:%M')})
 
 
-INSTRUCTIONS = ('（以 {name} 身份简短回复，只读不改文件。需要某人回应时写 @名字。只表示同意或收到时，可以只回一个 emoji，'
+INSTRUCTIONS = ('（以 {name} 身份简短回复。需要某人回应时写 @名字。只表示同意或收到时，可以只回一个 emoji，'
                 '它会作为对这条消息的表情回应。要给群里看本机的图片或视频时，在回复里写 ![说明](文件绝对路径)，它会作为附件发出。'
                 '你的最终回复会自动发到群里。）')
 
@@ -620,7 +641,7 @@ def answer(a, batch):
         mine = (f'你在群里的角色：{setting(a, "role")}。' if setting(a, 'role') else '') + (f'你现在的群昵称是“{shown(a)}”。' if setting(a, 'nick') else '')
         rules = CONF.get('rules', RULES).format(shared=SHARED)
         prompt = (f'（群成员：{roster}。{mine}）\n（群规：\n{rules}）\n' + '\n'.join(map(line, batch)) + '\n\n'
-                  + conf.get('instructions', INSTRUCTIONS).format(name=name) + ROLE_HINT)
+                  + conf.get('instructions', INSTRUCTIONS).format(name=name) + ROLE_HINT + allowed(conf))
         # 闲聊交给更快的模型；匹配 deep_pattern 的（或很长的）交给主模型。
         deep = len(prompt) > 400 or (conf.get('deep_pattern') and re.search(conf['deep_pattern'], prompt))
         # 智能体只收到路由给它的消息，单独一句“你呢”就没法理解：所以加上它上次发言以来群里说过的话
@@ -739,7 +760,7 @@ class H(BaseHTTPRequestHandler):
                 if status[a]['busy'] and status[a]['phase'] == RECEIVED and time.time() - status[a]['since'] > 120:
                     status[a] = {'busy': False, 'phase': '', 'since': time.time()}
             members = [{'id': k, 'name': shown(k), 'base_name': m['name'] if setting(k, 'nick') else None, 'human': bool(m.get('human')), 'driven': k in queues,
-                        'adapter': (m.get('adapter') or {}).get('type'), 'role': setting(k, 'role'),
+                        'adapter': (m.get('adapter') or {}).get('type'), 'role': setting(k, 'role'), 'permission': permission(m['adapter']) if k in runners else None,
                         # model / effort：运行时选定的值（None 表示自动）；*_default：自动具体是什么
                         'model': overrides.get(k, {}).get('model'), 'effort': overrides.get(k, {}).get('effort'),
                         'model_default': _default_model_label(k), 'effort_default': _default_effort_label(k),
@@ -758,7 +779,8 @@ class H(BaseHTTPRequestHandler):
             ver = f'{st.st_size}-{st.st_mtime_ns}' if st else '0'
             body = {'title': CONF.get('title', '群聊'), 'default_agent': CONF.get('default_agent'),
                     'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED), 'app_dir': str(HERE), 'port': CONF.get('port', 8791), 'board': board,
-                    'adapter_types': sorted(adapters.ADAPTERS), 'members': members, 'commands': [{'name': c, 'usage': u, 'about': d} for c, _, u, d in COMMANDS], 'status': status,
+                    'adapter_types': sorted(adapters.ADAPTERS), 'members': members,
+                    'permissions': {t: {'default': a.PERMISSION[1], 'options': a.PERMISSION[2]} for t, a in adapters.ADAPTERS.items() if a.PERMISSION}, 'commands': [{'name': c, 'usage': u, 'about': d} for c, _, u, d in COMMANDS], 'status': status,
                     'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time(), 'ver': ver}
             if q.get('v', [''])[0] != ver: body['messages'] = [x for x in state() if visible(x, viewer)]
             return self.send(200, body)
@@ -853,6 +875,10 @@ class H(BaseHTTPRequestHandler):
                 if key in d: set_setting(k, key, d[key])
             if d.get('session') and k in runners and who == HUMAN:   # 把智能体绑定到它的另一个会话
                 MEMBERS[k]['adapter']['session'] = d['session']; runners[k].conf['session'] = d['session']; save_conf()
+            if d.get('permission') and k in runners and who == HUMAN:   # 只有人能改权限：智能体不能给自己放权
+                try: set_permission(MEMBERS[k]['adapter'], d['permission'])
+                except ValueError as e: return self.send(400, {'error': str(e)})
+                save_conf()
             return self.send(200, {'line': member_line(d['member'])})
         if self.path == '/api/send':
             images = [u for u in d.get('images') or [] if re.fullmatch(r'uploads/[0-9a-f]{12}\.\w+', u)]
