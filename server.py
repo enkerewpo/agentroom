@@ -14,7 +14,7 @@ agents answer each other only when @-mentioned, and an agent-to-agent exchange s
 
 Run: python3 server.py   then open http://127.0.0.1:8791
 """
-import hmac, json, os, queue, re, secrets, shutil, threading, time, uuid
+import hmac, io, json, os, queue, re, secrets, shutil, threading, time, urllib.parse, urllib.request, uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -231,6 +231,29 @@ def pull_local_media(text):
         with p.open('rb') as f: urls.append(store(f, p.suffix.lower()))
         return ''
     return LOCAL_MEDIA.sub(sub, text).strip(), urls
+
+
+REMOTE_IMAGE = re.compile(r'(!\[[^\]]*\]\()(https?://[^)\s]+)(\))')
+IMAGE_TYPES = {v: k for k, v in MEDIA.items() if v.startswith('image/')}
+
+
+def cache_remote_images(text):
+    """Store remote images an agent links to and point the message at our copies: phones in mainland China often
+    cannot reach the original hosts, and links rot. A link that fails to download is left as it is."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def sub(m):
+        try:
+            # Hosts with hotlink protection refuse a request without a Referer; their own origin passes.
+            u = urllib.parse.urlsplit(m.group(2))
+            req = urllib.request.Request(m.group(2), headers={'User-Agent': 'Mozilla/5.0', 'Referer': f'{u.scheme}://{u.netloc}/'})
+            with opener.open(req, timeout=15) as r:
+                ext = IMAGE_TYPES.get(r.headers.get_content_type())
+                data = r.read((20 << 20) + 1)
+            if not ext or len(data) > 20 << 20: return m.group(0)
+            return m.group(1) + store(io.BytesIO(data), ext) + m.group(3)
+        except (OSError, ValueError):
+            return m.group(0)
+    return REMOTE_IMAGE.sub(sub, text)
 
 
 ACK = re.compile(r'^(好+|好的|好吧|嗯+|哦+|收到|ok|okay|行|可以|谢谢.{0,4}|哈+|[!！?？。.~～\s]|' + EMOJI_ONLY.pattern[1:-1] + ')+$', re.I)
@@ -461,6 +484,7 @@ def post(who, text, images=(), reply_to=None, to=None, files=(), whisper=None):
     images = list(images)
     if who in AGENTS:
         text, extra = pull_local_media(text); images += extra
+        text = cache_remote_images(text)
     with lock:
         msgs = state()
         m = {'type': 'msg', 'id': len(msgs) + 1, 'who': who, 'text': text.strip(), 'ts': time.strftime('%H:%M'),
