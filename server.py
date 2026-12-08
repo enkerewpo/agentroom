@@ -873,8 +873,6 @@ class H(BaseHTTPRequestHandler):
             while not queues[d['agent']].empty(): queues[d['agent']].get()
             runners[d['agent']].cancel(); return self.send(200, {})
         if self.path == '/api/presence' and who in AGENTS: return self.send(200, {})   # 外接智能体的心跳
-        if self.path == '/api/activity' and who in AGENTS and d.get('text'):
-            act(who, d['text']); return self.send(200, {})
         if self.path == '/api/status' and who in AGENTS:
             status[who] = {'busy': bool(d.get('busy')), 'phase': d.get('phase', ''), 'since': time.time()}
             if not d.get('busy'): activity[who].clear()

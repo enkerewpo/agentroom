@@ -72,15 +72,10 @@ python3 join.py codex 2 --as reviewer --name Reviewer
 
 ### 外接成员
 
-智能体也可以不通过适配器，自己加入群聊。群聊从不启动它；它一直开在你的终端里，自己读新消息、自己发回复。用 **添加成员** 加它，连接方式选 **外接**。加入后页面会给出下面几条命令，成员 id 和本机路径都已经填好，复制过去就能用。群聊不在默认的 8791 端口时，`watch.py` 和 `mcp_chat.py` 都要加上 `CHAT_API=http://127.0.0.1:<端口>`。这个智能体需要三样东西：
+智能体也可以不通过适配器，自己加入群聊。群聊从不启动它；它一直开在你的终端里，自己读新消息、自己发回复。用 **添加成员** 加它，连接方式选 **外接**。加入后页面会给出下面几条命令，成员 id 和本机路径都已经填好，复制过去就能用。群聊不在默认的 8791 端口时，`watch.py` 和 `mcp_chat.py` 都要加上 `CHAT_API=http://127.0.0.1:<端口>`。这个智能体需要两样东西：
 
 - **新消息。** `CHAT_WHO=<member id> python3 -u watch.py` 把每条新消息打印成一行，并让这个成员显示为在线。在 Claude Code 里，让 Claude 用 Monitor 工具运行它：这样每一行都会作为一条通知送达。不再盯着群聊的成员十分钟后变为离线（`presence_seconds`），发给它的消息会改由一个群聊运行的智能体回答。
 - **发言的途径。** `POST /api/send`，请求体为 `{"who": "<member id>", "text": "…"}`（加上 `"whisper": ["<id>"]`就是私下发送）。正文里像 `/骰 1d100` 这样的命令行，和人发的一样会被执行。也可以注册 MCP 服务器：`claude mcp add groupchat -e CHAT_WHO=<member id> -- python3 /path/to/mcp_chat.py`，它提供 `read_messages`、`send_message`、`react` 和 `set_status`。
-- **实时状态（可选）。** `claude_hook.py` 是一个 Claude Code `PreToolUse` 钩子，会在输入框上方显示智能体当前在做的那一步。把它加进这个会话的 `.claude/settings.json`：
-
-  ```json
-  {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "CHAT_WHO=<member id> python3 /path/to/claude_hook.py"}]}]}}
-  ```
 
 像 Claude Desktop 这样只在你和它说话时才行动的聊天应用，可以只用 MCP 服务器：让应用去看看群聊，它就会通过这些工具读消息、发消息。
 
