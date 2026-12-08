@@ -1,20 +1,20 @@
-"""Adapters: how the chat server hands a message to one kind of local agent and gets its reply back.
+"""适配器：聊天服务器怎样把一条消息交给某一类本地智能体，再把它的回复取回来。
 
-Every adapter does the same four things, so the server and the page treat all agents alike:
-  sessions()  list the agent's existing sessions on this machine, for join.py to pick from
-  run()       deliver one prompt (plus image paths) into the configured session and block until the reply
-  on_phase / on_activity callbacks report a coarse status ("思考中") and one-line actions ("执行 rg ...") while it works
-  cancel()    stop the run in progress
+每个适配器都做同样的四件事，所以服务器和页面对所有智能体一视同仁：
+  sessions()  列出本机上这个智能体已有的会话，供 join.py 挑选
+  run()       把一条提示（外加图片路径）送进配置好的会话，阻塞到拿到回复
+  on_phase / on_activity 回调在它工作时报告粗略状态（“思考中”）和一行动作（“执行 rg ...”）
+  cancel()    停止正在进行的运行
 
-Agents' tool calls and reasoning only ever reach the live status line; the chat log gets the final reply only.
-An agent with no adapter is "external": it joins on its own through the HTTP API or mcp_chat.py.
+智能体的工具调用和推理只会出现在实时状态行里，聊天记录只收最终回复。
+没有适配器的智能体是“外接”的：它通过 HTTP API 或 mcp_chat.py 自己加入。
 """
 import functools, json, os, re, shlex, shutil, signal, subprocess, tempfile, threading, time
 from pathlib import Path
 
 
 def _cached(seconds):
-    """Remember a method's result for a while: catalogs come from files and CLI help that rarely change."""
+    """把方法的结果记住一段时间：模型目录来自很少变化的文件和 CLI 帮助。"""
     def wrap(f):
         memo = {}
         @functools.wraps(f)
@@ -31,11 +31,11 @@ class AdapterError(Exception):
 
 
 class Adapter:
-    sees_images = False   # whether run() passes images to the model itself (otherwise their paths go into the prompt)
+    sees_images = False   # run() 是否把图片直接交给模型（否则把图片路径写进提示）
 
     def catalog(self):
-        """The models this CLI offers, read from the CLI's own data: [{'id', 'name', 'efforts'}]. Any other name the
-        CLI accepts still works; config may add `models` and `efforts` for CLIs that publish no list."""
+        """这个 CLI 提供的模型，从 CLI 自己的数据读取：[{'id', 'name', 'efforts'}]。CLI 接受的其他名字照样可用；
+        对不公布列表的 CLI，配置里可以加 `models` 和 `efforts`。"""
         return []
 
     def models_hint(self):
@@ -43,7 +43,7 @@ class Adapter:
                                           *(m['id'] for m in self.catalog())]) if m]
 
     def efforts(self, model=None):
-        """Thinking levels for one model, or every level any model takes when the model is unknown."""
+        """某个模型的思考档位；不知道是哪个模型时，返回任一模型接受的所有档位。"""
         cat = self.catalog()
         own = next((m['efforts'] for m in cat if m['id'] == model and m.get('efforts')), None)
         return own or list(dict.fromkeys(e for m in cat for e in m.get('efforts') or [])) or self.conf.get('efforts', [])
@@ -62,14 +62,14 @@ class Adapter:
         self._kill()
 
     def _kill(self):
-        """Kill the CLI and everything it started: a child left holding the output pipe would keep run() waiting.
-        The CLI runs in its own process group (start_new_session), so this never reaches the chat server."""
+        """杀掉 CLI 和它启动的所有进程：留下一个占着输出管道的子进程，run() 就会一直等下去。
+        CLI 运行在自己的进程组里（start_new_session），所以这不会波及聊天服务器。"""
         if self.proc and self.proc.poll() is None:
             try: os.killpg(self.proc.pid, signal.SIGKILL)
             except ProcessLookupError: pass
 
     def _spawn(self, cmd, timeout, env=None):
-        """Start the agent's CLI; a watchdog kills it if the model service stalls."""
+        """启动智能体的 CLI；模型服务卡住时由看门狗杀掉它。"""
         self.cancelled = False
         self.proc = subprocess.Popen(cmd, cwd=self.conf.get('cwd') or None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
@@ -84,12 +84,12 @@ class Adapter:
 
 
 class Codex(Adapter):
-    """OpenAI Codex CLI: `codex exec resume <session> --json`; the last agent message is written to a file with -o."""
+    """OpenAI Codex CLI：`codex exec resume <session> --json`；最后一条智能体消息用 -o 写进文件。"""
     sees_images = True
 
     @_cached(600)
     def catalog(self):
-        # The CLI keeps the list of models the signed-in account can use here; hidden ones are internal.
+        # CLI 在这里保存已登录账号能用的模型列表；隐藏的是内部模型。
         try: ms = json.loads(Path('~/.codex/models_cache.json').expanduser().read_text())['models']
         except (OSError, ValueError, KeyError): return []
         return [{'id': m['slug'], 'name': m.get('display_name') or m['slug'],
@@ -98,7 +98,7 @@ class Codex(Adapter):
               'web_search': '查阅资料', 'agent_message': '撰写回复'}
 
     def sessions(self):
-        names = {}   # thread names the user gave (or Codex generated), latest wins
+        names = {}   # 用户起的（或 Codex 生成的）会话名，以最新的为准
         try:
             for line in Path('~/.codex/session_index.jsonl').expanduser().read_text().splitlines():
                 try: e = json.loads(line); names[e['id']] = e.get('thread_name') or names.get(e['id'])
@@ -134,17 +134,17 @@ class Codex(Adapter):
                     on_activity('搜索 ' + str(item.get('query') or ''))
             self._finish(p, watchdog, timeout)
             reply = out.read_text().strip() if out.exists() else ''
-        return re.sub(r'\n*:codex-[\w-]+\{[^}]*\}', '', reply).strip()   # Codex UI directives are not chat text
+        return re.sub(r'\n*:codex-[\w-]+\{[^}]*\}', '', reply).strip()   # Codex 的界面指令不是聊天文字
 
 
 class ClaudeCode(Adapter):
-    """Anthropic Claude Code CLI: `claude -p --resume <session> --output-format stream-json`.
-    It has no image flag, so image paths go into the prompt and Claude opens them with its Read tool."""
+    """Anthropic Claude Code CLI：`claude -p --resume <session> --output-format stream-json`。
+    它没有图片参数，所以图片路径写进提示，由 Claude 用 Read 工具打开。"""
 
     @_cached(600)
     def catalog(self):
-        # Claude Code publishes no model list: take the aliases and effort levels its --help names, plus the full model
-        # ids recent local sessions actually ran on.
+        # Claude Code 不公布模型列表：取它 --help 里列出的别名和思考档位，再加上本机近期会话
+        # 实际用过的完整模型 id。
         try: help_text = subprocess.run(['claude', '--help'], capture_output=True, text=True, timeout=20).stdout
         except (OSError, subprocess.SubprocessError): help_text = ''
         flat = ' '.join(help_text.split())
@@ -162,7 +162,7 @@ class ClaudeCode(Adapter):
     def sessions(self):
         out = []
         for f in sorted(Path('~/.claude/projects').expanduser().glob('*/*.jsonl'), key=lambda f: f.stat().st_mtime, reverse=True)[:30]:
-            # Claude Code records the session's own title (one the user set, else one it generated) and its working directory.
+            # Claude Code 记录了会话自己的标题（用户设的，否则是它生成的）和工作目录。
             with f.open('rb') as fh:
                 fh.seek(max(0, f.stat().st_size - 400_000)); tail = fh.read().decode('utf-8', 'ignore')
             titles = re.findall(r'"customTitle":"([^"]*)"', tail) or re.findall(r'"aiTitle":"([^"]*)"', tail)
@@ -197,14 +197,14 @@ class ClaudeCode(Adapter):
 
 
 class Dsh(Adapter):
-    """DeepSeek Harness: `dsh --profile headless --json --session-id <id>`; the final event carries the reply text.
-    The headless profile ships with its credentials plugin off, so dsh-headless.patch.yml turns it on and runs use the
-    API key saved on the dsh web Models page. Proxy variables are dropped: DeepSeek's stream breaks behind some proxies."""
+    """DeepSeek Harness：`dsh --profile headless --json --session-id <id>`；final 事件带着回复文字。
+    headless 配置自带的凭据插件是关着的，所以 dsh-headless.patch.yml 把它打开，运行时使用 dsh 网页 Models 页面
+    保存的 API key。代理变量会被去掉：DeepSeek 的流式输出在某些代理后面会断。"""
     PROXY = ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy')
 
     @_cached(600)
     def catalog(self):
-        # dsh bundles its providers' model tables; a level mapped to null is one the model does not take.
+        # dsh 打包了各服务商的模型表；映射为 null 的档位是该模型不接受的。
         exe = shutil.which('dsh')
         if not exe: return []
         root = Path(os.path.realpath(exe)).parent
@@ -225,8 +225,8 @@ class Dsh(Adapter):
 
     @staticmethod
     def _head(d):
-        """A session's working directory (its first record) and latest title. The log is zstd-compressed; without the
-        zstd tool both stay empty and the folder name stands in."""
+        """会话的工作目录（它的第一条记录）和最新标题。日志是 zstd 压缩的；没有 zstd 工具时两者都留空，
+        用文件夹名代替。"""
         log = d / 'session.v4.jsonl.zstd'
         if not (log.exists() and shutil.which('zstd')): return None, ''
         try: text = subprocess.run(['zstd', '-dc', str(log)], capture_output=True, timeout=10).stdout[:8_000_000].decode('utf-8', 'ignore')
@@ -238,8 +238,8 @@ class Dsh(Adapter):
     def run(self, prompt, images, on_phase, on_activity):
         c, timeout = self.conf, self.conf.get('timeout', 300)
         patch = Path(__file__).with_name('dsh-headless.patch.yml')
-        # Model and thinking level are profile config in dsh, so each run gets a one-run patch. The profile's own default
-        # effort is "medium", which deepseek-flash rejects; "high" is what the dsh web UI uses.
+        # 在 dsh 里模型和思考档位属于 profile 配置，所以每次运行都带一个只用一次的 patch。profile 自己的默认
+        # 档位是 "medium"，deepseek-flash 不接受；dsh 网页界面用的是 "high"。
         tmp = tempfile.NamedTemporaryFile('w', suffix='.yml', delete=False)
         tmp.write("- id: agent-default-model\n  config:\n    provider: deepseek-official\n"
                   f"    model: {c.get('model') or 'deepseek-flash'}\n    reasoningEffort: {c.get('effort') or 'high'}\n")
@@ -270,8 +270,8 @@ class Dsh(Adapter):
 
 
 class Command(Adapter):
-    """Any CLI that can continue a session and print its reply: an argv template with {session} and {prompt}.
-    The reply is the command's stdout, or the file named by "reply_file" (which may use {out}, a temp path)."""
+    """任何能接着一个会话往下说并打印回复的 CLI：一个带 {session} 和 {prompt} 的 argv 模板。
+    回复是命令的 stdout，或者 "reply_file" 指定的文件（其中可以用 {out}，一个临时路径）。"""
 
     def run(self, prompt, images, on_phase, on_activity):
         c, timeout = self.conf, self.conf.get('timeout', 300)
@@ -298,7 +298,7 @@ def make(conf):
 
 
 def _cwd(f):
-    """The working directory a transcript records, home shortened to ~."""
+    """会话记录里写的工作目录，主目录缩写成 ~。"""
     try:
         with f.open('rb') as fh: m = re.search(r'"cwd":"([^"]*)"', fh.read(200_000).decode('utf-8', 'ignore'))
     except OSError: return None
@@ -306,7 +306,7 @@ def _cwd(f):
 
 
 def _first_user_text(f):
-    """The first user message of a session transcript, as a title for picking it."""
+    """会话记录里第一条用户消息，挑选会话时当作标题。"""
     try:
         with f.open() as fh:
             for i, line in enumerate(fh):

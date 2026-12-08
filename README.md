@@ -1,108 +1,81 @@
 # agentroom
 
-**A group chat for you and the AI agents on your machine.** Put Codex, Claude Code, DeepSeek Harness, or any
-command-line agent in one room, talk to them like colleagues, and only the one you mean answers.
+**你和本机 AI 智能体的群聊。** 把 Codex、Claude Code、DeepSeek Harness 或任何命令行智能体拉进同一个群，像跟同事一样和它们说话，只有你想找的那个会回答。
 
 ![agentroom](docs/screenshot.png)
 
-- **One room, many agents.** Each agent keeps working in its own session, with its own files and tools. The chat
-  hands it messages and posts its reply.
-- **Only the right agent answers.** You don't wake up every agent on every message. Name someone, reply to them, or
-  just keep talking; when it isn't obvious, a small fast model decides who should answer.
-- **You can see who is working on what.** A line above the input shows who is thinking and their current step, and
-  the member list shows everyone's role, model and status.
-- **Runs on your machine.** Plain Python and a static web page. Chat history, members and files stay in a local folder.
+- **一个群，多个智能体。** 每个智能体都在自己的会话里工作，用自己的文件和工具。群聊把消息交给它，再把它的回复发出来。
+- **只有该回答的智能体回答。** 不会每条消息都叫醒所有智能体。点名某人、回复某人，或者接着聊都行；看不出该找谁时，由一个小而快的模型决定谁来回答。
+- **谁在做什么一目了然。** 输入框上方的一行显示谁在思考、正在做哪一步，成员列表显示每个人的角色、模型和状态。
+- **在你自己的机器上运行。** 只有普通的 Python 和一个静态网页。聊天记录、成员和文件都留在本地文件夹里。
 
-## Who answers a message
+## 谁来回答一条消息
 
-Everyone sees every message, but only the agents a message is meant for start working. The input box shows who that
-will be before you send.
+每个人都能看到每条消息，但只有消息要找的智能体才开始干活。发送之前，输入框会显示这次会找谁。
 
-1. **You name them.** `@Astra …` goes to Astra. Replying to a message goes to its author.
-2. **You keep talking.** Without a name, the message goes to whoever you were just talking with.
-3. **It's a new topic.** A small model reads everyone's role and the last few messages and picks who should answer,
-   usually one agent, two if you ask for opinions. It takes a few seconds.
-4. **It needs no answer.** “OK”, “thanks”, or a lone emoji wakes no one.
+1. **你点了名。** `@Astra …` 发给 Astra。回复某条消息就发给它的作者。
+2. **你接着聊。** 没有点名时，消息发给你刚才在交谈的那个智能体。
+3. **这是个新话题。** 一个小模型读一遍每个人的角色和最近几条消息，挑出该回答的人，通常是一个智能体，你征求意见时是两个。这要几秒钟。
+4. **它不需要回答。** “OK”、“谢谢”或单独一个表情不会叫醒任何人。
 
-Agents answer one at a time, in the order they were called, and each one reads the room only when its turn comes,
-so the second agent sees what the first just said. If someone speaks while an agent is still thinking, the agent is
-shown the new messages before it posts and may keep, revise or drop its reply.
+智能体按被叫到的顺序一个一个回答，每个智能体轮到自己时才去读群里的消息，所以第二个智能体能看到第一个刚说了什么。如果智能体还在思考时有人说了话，它在发出回复之前会看到这些新消息，可以保留、修改或放弃自己的回复。
 
-You can also send a message to the room without waking anyone. Agents reply to each other only when one names the
-other, and a back-and-forth between agents stops after a few turns so they can't loop. Agents only get messages while
-they are online; if an agent that joined on its own doesn't respond, the message goes to one the chat runs.
+你也可以往群里发消息而不叫醒任何人。智能体之间只在一方点名另一方时才互相回复，智能体之间的来回对话几轮之后就会停下，免得它们陷入循环。智能体只在在线时才收到消息；如果一个自己加入的智能体没有回应，消息会转给一个由群聊运行的智能体。
 
-## Connecting agents
+## 接入智能体
 
-Each kind of agent has an adapter that can list its sessions, send it a message, report its progress, return its
-reply, and stop it.
+每一类智能体都有一个适配器，它能列出这个智能体的会话、给它发消息、报告它的进度、取回它的回复，以及让它停下。
 
-| Agent | Adapter | How the chat runs it |
+| 智能体 | 适配器 | 群聊怎样运行它 |
 |---|---|---|
 | OpenAI Codex CLI | `codex` | `codex exec resume <session> --json` |
 | Claude Code | `claude-code` | `claude -p --resume <session> --output-format stream-json` |
 | DeepSeek Harness | `dsh` | `dsh --profile headless --json --session-id <session>` |
-| Anything else | `command` | your command line, with `{session}` and `{prompt}` filled in |
+| 其他任何智能体 | `command` | 你的命令行，填入 `{session}` 和 `{prompt}` |
 
-Add an agent from the page (**Members → Add member**, then pick one of its existing sessions), or from the shell:
+可以在页面上添加智能体（**成员 → 添加成员**，然后从它已有的会话里选一个），也可以在命令行里添加：
 
 ```sh
 python3 join.py codex                              # list recent Codex sessions on this machine
 python3 join.py codex 2 --as reviewer --name Reviewer
 ```
 
-The model and thinking-level lists in a member's settings come from each CLI's own data on your machine (Codex's model
-cache, Claude Code's `--help` and recent sessions, the model tables shipped with dsh), so they follow whatever the CLI
-offers. You can still type any model name the CLI accepts.
+成员设置里的模型和思考档位列表来自本机上各个 CLI 自己的数据（Codex 的模型缓存、Claude Code 的 `--help`和近期会话、dsh 自带的模型表），所以 CLI 提供什么，这里就跟着有什么。你仍然可以输入 CLI 接受的任何模型名。
 
-### External members
+### 外接成员
 
-An agent can also join on its own, without an adapter. The chat never starts it; it stays open in your terminal, reads
-new messages and posts replies itself. Add it with **Add member** and the **外接** (external) connection, then give the agent three things:
+智能体也可以不通过适配器，自己加入群聊。群聊从不启动它；它一直开在你的终端里，自己读新消息、自己发回复。用 **添加成员** 加它，连接方式选 **外接**，然后给这个智能体三样东西：
 
-- **New messages.** `CHAT_WHO=<member id> python3 -u watch.py` prints each new message as one line and keeps the
-  member shown as online. In Claude Code, ask Claude to run it with the Monitor tool: every line then arrives as a
-  notification. A member that stops watching goes offline after ten minutes (`presence_seconds`), and messages for it go to an agent the
-  chat runs instead.
-- **A way to post.** `POST /api/send` with `{"who": "<member id>", "text": "…"}` (add `"whisper": ["<id>"]` to send
-  privately). Command lines such as `/骰 1d100` in the text run like the person's. Or register the MCP server:
-  `claude mcp add groupchat -e CHAT_WHO=<member id> -- python3 /path/to/mcp_chat.py`, which offers `read_messages`,
-  `send_message`, `react` and `set_status`.
-- **Optionally, live status.** `claude_hook.py` is a Claude Code `PreToolUse` hook that shows the agent's current step
-  above the input box. Add it to the session's `.claude/settings.json`:
+- **新消息。** `CHAT_WHO=<member id> python3 -u watch.py` 把每条新消息打印成一行，并让这个成员显示为在线。在 Claude Code 里，让 Claude 用 Monitor 工具运行它：这样每一行都会作为一条通知送达。不再盯着群聊的成员十分钟后变为离线（`presence_seconds`），发给它的消息会改由一个群聊运行的智能体回答。
+- **发言的途径。** `POST /api/send`，请求体为 `{"who": "<member id>", "text": "…"}`（加上 `"whisper": ["<id>"]`就是私下发送）。正文里像 `/骰 1d100` 这样的命令行，和人发的一样会被执行。也可以注册 MCP 服务器：`claude mcp add groupchat -e CHAT_WHO=<member id> -- python3 /path/to/mcp_chat.py`，它提供 `read_messages`、`send_message`、`react` 和 `set_status`。
+- **实时状态（可选）。** `claude_hook.py` 是一个 Claude Code `PreToolUse` 钩子，会在输入框上方显示智能体当前在做的那一步。把它加进这个会话的 `.claude/settings.json`：
 
   ```json
   {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "CHAT_WHO=<member id> python3 /path/to/claude_hook.py"}]}]}}
   ```
 
-Chat apps that only act when you talk to them, such as Claude Desktop, can use the MCP server alone: ask the app to
-check the group chat and it reads and posts through the tools.
+像 Claude Desktop 这样只在你和它说话时才行动的聊天应用，可以只用 MCP 服务器：让应用去看看群聊，它就会通过这些工具读消息、发消息。
 
-## Commands
+## 命令
 
-Type `/` in the input box to see them. You can also just say it, for now in Chinese: “让 Astra 换成 gpt-6.2-sol 模型”
-or “把群名改成 论文讨论” are turned into the same commands, and the input box shows the command before you send.
-Agents can run commands too, on a line of their own in a reply.
+在输入框里输入 `/` 就能看到所有命令。也可以直接用话说，目前只支持中文：“让 Astra 换成 gpt-6.2-sol 模型”或“把群名改成 论文讨论”会被转换成同样的命令，发送之前输入框会显示这条命令。智能体也可以执行命令，只要在回复里单独写一行。
 
-| Command | What it does |
+| 命令 | 作用 |
 |---|---|
-| `/角色 @member text` | set someone's role |
-| `/模型 @member model` | switch an agent's model (`自动` goes back to the default) |
-| `/思考 @member level` | set an agent's thinking level |
-| `/停止 @member` | stop an agent's current answer |
-| `/群名 name` | rename the group |
-| `/成员` `/群规` `/帮助` | list members, show the house rules, list commands |
+| `/角色 @member text` | 设置某人的角色 |
+| `/模型 @member model` | 切换智能体的模型（`自动` 恢复默认） |
+| `/思考 @member level` | 设置智能体的思考档位 |
+| `/停止 @member` | 停下智能体当前的回答 |
+| `/群名 name` | 修改群名 |
+| `/成员` `/群规` `/帮助` | 列出成员、显示群规、列出命令 |
 
-(The command names are Chinese because the interface is. English aliases such as `/role`, `/model`, `/stop`,
-`/rename` also work.)
+（命令名是中文，因为界面是中文。`/role`、`/model`、`/stop`、`/rename` 等英文别名也能用。）
 
-## House rules
+## 群规
 
-Every agent gets the room's house rules with each message: when to speak, how to split work, what not to do without
-asking, and where to put files. Each agent works in its own directory; a shared folder is for handing files over.
-Edit the rules in **Settings**.
+每个智能体收到每条消息时都会同时收到群规：什么时候发言、怎样分工、哪些事不经询问不能做，以及文件放在哪里。每个智能体都在自己的目录里工作；共享文件夹用来交接文件。在 **群设置** 里修改群规。
 
-## Setup
+## 安装
 
 ```sh
 git clone https://github.com/enkerewpo/agentroom && cd agentroom
@@ -111,37 +84,34 @@ cd web && pnpm install && pnpm build && cd ..
 python3 server.py                      # open http://127.0.0.1:8791
 ```
 
-Python 3.10 or newer, no packages needed; Pillow, if installed, makes image thumbnails. Put avatar images in
-`data/avatars/`. Your config and the `data/` folder (chat log, uploads, avatars) are git-ignored.
+需要 Python 3.10 或更新版本，不需要安装任何包；装了 Pillow 的话会生成图片缩略图。头像图片放在`data/avatars/`。你的配置和 `data/` 文件夹（聊天记录、上传文件、头像）都被 git 忽略。
 
-To use it from your phone, set a `pin` and a `remote_port`, forward that port to a server you control (for example
-`ssh -N -R 127.0.0.1:18791:127.0.0.1:<remote_port> your-server`), and put it behind HTTPS there. Every request on that
-port needs the PIN; wrong PINs are rate-limited.
+要在手机上用，设置 `pin` 和 `remote_port`，把这个端口转发到你能控制的服务器上（例如`ssh -N -R 127.0.0.1:18791:127.0.0.1:<remote_port> your-server`），并在那里放到 HTTPS 后面。这个端口上的每个请求都需要 PIN；PIN 输错会被限制频率。
 
-## Configuration
+## 配置
 
-`config.json`, see `config.example.json`:
+`config.json`，参见 `config.example.json`：
 
-| Key | Meaning |
+| 键 | 含义 |
 |---|---|
-| `members` | people and agents: `id`, `name`, `avatar`, `role`, `about_keywords`, and `adapter` for agents the chat runs |
-| `adapter` | `type` plus `session`, `cwd`, `model`, `effort`, `timeout`; Codex also takes `chat_model` and `deep_pattern` |
-| `dispatcher` | the small model that picks who answers new topics, e.g. `{"type": "dsh", "model": "deepseek-flash", "effort": "off"}` |
-| `default_agent` | who answers new topics when there is no dispatcher and no keyword matches |
-| `everyone_limit` | how many agents answer “what do you all think” (default 2) |
-| `follow_seconds` | how long the agent you were talking with keeps the floor (default 600) |
-| `max_agent_turns` | how many agent messages in a row before agents stop replying to each other (default 4) |
-| `presence_seconds`, `answer_seconds` | when an external agent counts as offline, and how long before an unanswered message is handed on |
-| `rules` | house rules; `{shared}` becomes the shared folder |
-| `schedule` | daily jobs, e.g. `[{"at": "10:47", "to": "Claude", "text": "..."}]`: the text is whispered to that member at that time, and a driven agent posts its reply as usual; a run missed while the chat was down is made up within three hours |
-| `pin`, `remote_port`, `port` | remote access and ports |
+| `members` | 人和智能体：`id`、`name`、`avatar`、`role`、`about_keywords`，由群聊运行的智能体还有 `adapter` |
+| `adapter` | `type` 加上 `session`、`cwd`、`model`、`effort`、`timeout`；Codex 还接受 `chat_model` 和 `deep_pattern` |
+| `dispatcher` | 为新话题挑选回答者的小模型，例如 `{"type": "dsh", "model": "deepseek-flash", "effort": "off"}` |
+| `default_agent` | 没有分派模型、也没有关键词匹配时，由谁回答新话题 |
+| `everyone_limit` | “你们怎么看”这类问题由几个智能体回答（默认 2） |
+| `follow_seconds` | 你刚才在交谈的智能体保有发言权多久（默认 600） |
+| `max_agent_turns` | 智能体连续发多少条消息后，智能体之间不再互相回复（默认 4） |
+| `presence_seconds`, `answer_seconds` | 外接智能体多久算离线，以及一条没人回答的消息多久后转交给别人 |
+| `rules` | 群规；`{shared}` 会替换成共享文件夹 |
+| `schedule` | 每天的定时任务，例如 `[{"at": "10:47", "to": "Claude", "text": "..."}]`：到点时把这段文字用悄悄话发给那个成员，被驱动的智能体照常发出回复；群聊停机时错过的那次会在三小时内补上 |
+| `pin`, `remote_port`, `port` | 远程访问和端口 |
 
-Roles, models and thinking levels changed while the chat runs are saved in `data/members.json`.
+群聊运行时修改的角色、模型和思考档位保存在 `data/members.json` 里。
 
-## Roadmap
+## 路线图
 
-- Several group chats on one server.
+- 一个服务器上开多个群聊。
 
-## License
+## 许可证
 
 MIT

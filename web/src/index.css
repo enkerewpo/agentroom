@@ -40,7 +40,7 @@
 }
 
 :root {
-    /* Warm gray paper, ink text, one low-saturation indigo for actions and mentions. */
+    /* 暖灰色纸面、墨色文字，操作和提及只用一种低饱和度的靛蓝。 */
     --background: oklch(0.982 0.004 85);
     --foreground: oklch(0.235 0.012 265);
     --card: oklch(0.997 0.002 85);
@@ -89,7 +89,7 @@
 
 @layer base {
   * { @apply border-border outline-ring/50; }
-  /* The page never zooms (Safari ignores user-scalable=no, but honours touch-action); images zoom in their own viewer. */
+  /* 页面从不缩放（Safari 不理会 user-scalable=no，但遵守 touch-action）；图片在自己的看图器里缩放。 */
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: pan-x pan-y; }
   body {
     @apply bg-background font-sans text-foreground antialiased;
@@ -98,7 +98,7 @@
   }
 }
 
-/* Message text: 16px on phones, 15px on desktop, generous leading for mixed Chinese and Latin. */
+/* 消息文字：手机上 16px，桌面上 15px，中英混排时行距放宽。 */
 .msg-text { font-size: 16px; line-height: 1.7; overflow-wrap: anywhere; }
 .msg-text :where(p, ul, ol, pre, blockquote, table) { margin-top: 0.35em; margin-bottom: 0.35em; }
 .msg-text :where(li) { margin: 0.1em 0; }
@@ -107,13 +107,13 @@
 .msg-text :where(a) { color: var(--brand); text-decoration: none; }
 .msg-text :where(a:hover) { text-decoration: underline; text-underline-offset: 3px; }
 .katex-display { overflow-x: auto; overflow-y: hidden; }
-/* overflow-wrap:anywhere shrinks KaTeX's min-content boxes to one glyph, which splits 2^8 across lines and lifts
-   scripts out of place; formulas keep KaTeX's own break points (after relations and operators) instead. */
+/* overflow-wrap:anywhere 会把 KaTeX 的最小内容盒缩到一个字形宽，于是 2^8 被拆到两行，上下标也会错位；
+   所以公式改用 KaTeX 自己的断点（在关系符和运算符之后）。 */
 .msg-text .katex { overflow-wrap: normal; word-break: normal; letter-spacing: normal; }
-/* Punctuation moved inside a KaTeX box keeps the text font and size, not KaTeX's 1.21em math font. */
+/* 移进 KaTeX 盒子里的标点保持正文的字体和字号，而不是 KaTeX 1.21em 的数学字体。 */
 .katex .math-punct { font-family: var(--font-sans); font-size: calc(1em / 1.21); }
 
-/* github.css is a light theme; give code a readable palette in dark mode. */
+/* github.css 是浅色主题；深色模式下给代码一套看得清的配色。 */
 .dark .hljs { color: #d6d3cd; }
 .dark .hljs-keyword, .dark .hljs-selector-tag, .dark .hljs-built_in { color: #ff9a8f; }
 .dark .hljs-string, .dark .hljs-attr, .dark .hljs-regexp { color: #a5d6a7; }
@@ -121,7 +121,7 @@
 .dark .hljs-number, .dark .hljs-literal, .dark .hljs-variable { color: #9ecbff; }
 .dark .hljs-title, .dark .hljs-section, .dark .hljs-function { color: #d2a8ff; }
 
-/* New messages fade in; with reduced motion they appear without moving. */
+/* 新消息淡入；开启减少动态效果时，它们直接出现，不移动。 */
 @keyframes msg-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } to { opacity: 1; transform: none; } }
 .msg-in { animation: msg-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both; transform-origin: left bottom; }
 @keyframes dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
@@ -133,7 +133,7 @@
   * { scroll-behavior: auto !important; }
 }
 
-/* Thin scrollbars that stay out of sight until the pointer is over the scrolling area. */
+/* 细滚动条，指针移到滚动区域上之前一直不显示。 */
 * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
 *:hover { scrollbar-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent) transparent; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }

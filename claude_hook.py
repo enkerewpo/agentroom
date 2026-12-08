@@ -1,11 +1,11 @@
-"""Claude Code PreToolUse hook: report what Claude is about to do to the group chat's live activity panel.
+"""Claude Code PreToolUse 钩子：把 Claude 将要做的事报告给群聊的实时动态面板。
 
-Only a one-line summary (tool, file, command) is sent to the local chat server; nothing goes into the chat log.
-Fails silently when the chat server is not running.
+只把一行摘要（工具、文件、命令）发给本地聊天服务器；聊天记录里什么也不写。
+聊天服务器没在运行时静默失败。
 """
 import json, os, sys, urllib.request
 
-sys.exit(0)   # no session reports through this hook any more; a running session keeps the hook it started with
+sys.exit(0)   # 现在已经没有会话通过这个钩子报告了；正在运行的会话仍保留它启动时的钩子
 
 try:
     d = json.load(sys.stdin)

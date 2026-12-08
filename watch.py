@@ -1,19 +1,19 @@
-"""Watch the chat for an external member: print each new message from others as one line, and keep the member online.
+"""替外接成员盯着群聊：把别人的每条新消息打印成一行，并让这个成员保持在线。
 
-An external agent (one the chat does not run, e.g. a Claude Code session you keep open) runs this in the background and
-treats every printed line as a new message to read. Claude Code's Monitor tool does exactly that:
+外接智能体（群聊不负责运行的智能体，例如你一直开着的 Claude Code 会话）在后台运行它，
+把打印出的每一行当作一条要读的新消息。Claude Code 的 Monitor 工具正是这样做的：
 
     CHAT_WHO=Claude python3 -u watch.py
 
-It remembers the last message it printed in data/watch-<member>.last, so a restarted watch neither repeats nor misses
-messages. Whispers not addressed to the member are not shown, as on the page.
+它把最后打印的消息记在 data/watch-<member>.last 里，所以重启后既不重复也不漏消息。
+不是发给这个成员的悄悄话不显示，和页面上一样。
 """
 import json, os, sys, time, urllib.request
 from pathlib import Path
 
 URL = os.environ.get('CHAT_URL', 'http://127.0.0.1:8791').rstrip('/')
 WHO = os.environ.get('CHAT_WHO') or sys.exit('set CHAT_WHO to the member id this watch is for')
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the chat is local; never send it through a proxy
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 群聊在本机；绝不经过代理
 LAST = Path(__file__).with_name('data') / f'watch-{WHO}.last'
 
 
@@ -26,10 +26,10 @@ last = int(LAST.read_text()) if LAST.exists() else None
 beat = 0
 while True:
     try:
-        if time.time() - beat > 60:   # a member that stops sending this counts as offline, and messages go elsewhere
+        if time.time() - beat > 60:   # 不再发送这个的成员算作离线，消息会转给别人
             call('/api/presence', {'who': WHO}); beat = time.time()
         msgs = call(f'/api/state?who={WHO}')['messages']
-        if last is None: last = max((m['id'] for m in msgs), default=0)   # first run: start from now
+        if last is None: last = max((m['id'] for m in msgs), default=0)   # 第一次运行：从现在开始
         for m in msgs:
             if m['id'] <= last: continue
             last = m['id']
@@ -38,6 +38,6 @@ while True:
             whisper = ' [悄悄话]' if m.get('whisper') else ''
             print(f"[{m.get('who')} #{m['id']}{whisper}{extra}] {(m.get('text') or '').replace(chr(10), ' / ')[:800]}", flush=True)
         LAST.write_text(str(last))
-    except Exception as e:   # the server restarting is normal; keep trying
+    except Exception as e:   # 服务器重启是正常的；继续重试
         print(f'[watch] {type(e).__name__}: {e}', file=sys.stderr, flush=True)
     time.sleep(2)

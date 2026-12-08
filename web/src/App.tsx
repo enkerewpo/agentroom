@@ -1,7 +1,7 @@
 import { Children, Fragment, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import remarkCjkFriendly from "remark-cjk-friendly"   // lets **粗体** end next to Chinese punctuation, e.g. **驾驶（船）**检定
+import remarkCjkFriendly from "remark-cjk-friendly"   // 让 **粗体** 能紧挨着中文标点结束，例如 **驾驶（船）**检定
 import remarkBreaks from "remark-breaks"
 import rehypeHighlight from "rehype-highlight"
 import remarkMath from "remark-math"
@@ -28,19 +28,19 @@ type Board = { title?: string; text?: string; image?: string; by?: string; at?: 
 type Status = { busy: boolean; phase: string; since: number }
 type Act = { ts: string; text: string }
 
-// Filled from /api/state on every poll; members can be added and removed while the page is open.
+// 每次轮询时从 /api/state 填入；页面开着时也能增删成员。
 let MEMBERS: Record<string, Member> = {}
 let COMMANDS: Command[] = []
 let HUMAN = ""
 const EMOJIS = ["👍", "✅", "👀", "❤️", "🤔", "🎉"]
 const name = (who: string) => MEMBERS[who]?.name ?? who
-// Uploaded images have a small server-made version for the list; remote images are used as they are.
+// 上传的图片有服务器做的小图供列表使用；远程图片原样使用。
 const thumbOf = (u: string) => (u.startsWith("uploads/") ? `${u}?thumb` : u)
 const isVideo = (u: string) => /\.(mp4|webm|mov)$/i.test(u)
 const minutes = (ts: string) => { const [h, m] = ts.split(":").map(Number); return h * 60 + m }
-// Shared horizontal frame: header, messages and composer line up on every screen width.
-// Messages and the composer share one centred column, so text and input line up on any width;
-// the header spans the full width (name at the left edge, settings at the right).
+// 共用的水平框架：标题栏、消息和输入框在任何屏幕宽度下都对齐。
+// 消息和输入框共用一个居中的栏，所以文字和输入框在任何宽度下都对齐；
+// 标题栏占满整个宽度（名字在左边，设置在右边）。
 const FRAME = "mx-auto w-full max-w-[52rem] px-4 sm:px-6"
 const BAR = "w-full px-4 sm:px-6"
 
@@ -54,7 +54,7 @@ function Face({ id, className = "size-9" }: { id: string; className?: string }) 
   )
 }
 
-// Highlight @mentions inside plain text nodes; code spans and blocks are left untouched.
+// 在纯文本节点里高亮 @提及；行内代码和代码块保持不动。
 function mentions(children: ReactNode): ReactNode {
   const words = Object.values(MEMBERS).flatMap((m) => [m.id, m.name]).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
   if (!words.length) return children
@@ -65,7 +65,7 @@ function mentions(children: ReactNode): ReactNode {
   })
 }
 
-// Full-screen image viewer with its own pinch, drag, double-tap and wheel zoom; the page itself never zooms.
+// 全屏看图器，自带双指缩放、拖动、双击和滚轮缩放；页面本身从不缩放。
 function Viewer({ src, onClose }: { src: string; onClose: () => void }) {
   const [t, setT] = useState({ s: 1, x: 0, y: 0 })
   const pts = useRef(new Map<number, { x: number; y: number }>())
@@ -103,7 +103,7 @@ function Viewer({ src, onClose }: { src: string; onClose: () => void }) {
         else { lastTap.current = now; setTimeout(() => { if (lastTap.current === now && t.s === 1) onClose() }, 300) }
       }}
       onPointerCancel={(e) => { pts.current.delete(e.pointerId); start.current = null }}>
-      {/* The thumbnail shows at once; the full image (often several MB) covers it when it has loaded. */}
+      {/* 缩略图立刻显示；原图（常有几 MB）加载完后盖在上面。 */}
       <div className="absolute inset-0 will-change-transform"
         style={{ transform: `translate(${t.x}px, ${t.y}px) scale(${t.s})`, transition: start.current ? "none" : "transform 200ms ease-out" }}>
         <img src={thumbOf(src)} alt="" draggable={false} className="absolute inset-0 size-full object-contain" />
@@ -136,7 +136,7 @@ function Media({ urls }: { urls: string[] }) {
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {urls.map((u) => u.replace(/^\//, "")).map((u) => isVideo(u)
-        // #t=0.1 makes iOS draw the first frame as a poster; the video itself loads only when played.
+        // #t=0.1 让 iOS 把第一帧画成封面；视频本身只在播放时才加载。
         ? <video key={u} src={`${u}#t=0.1`} controls playsInline preload="metadata" className="max-h-80 w-full max-w-md rounded-xl border bg-black" />
         : <Zoom key={u} src={u} />)}
     </div>
@@ -145,8 +145,8 @@ function Media({ urls }: { urls: string[] }) {
 
 type HNode = { type: string; tagName?: string; value?: string; properties?: { className?: string[] }; children?: HNode[] }
 const PUNCT = /^[，。；：、）！？”,.;:)!?]+/
-// Put the punctuation right after an inline formula into the formula's last unbreakable box, so a comma never
-// starts a line; the formula can still wrap at its own break points before that box.
+// 把紧跟在行内公式后面的标点放进公式最后一个不可断开的盒子里，这样逗号永远不会出现在行首；
+// 公式仍然可以在这个盒子之前、在它自己的断点处换行。
 function glueMathPunct() {
   const lastBase = (n: HNode): HNode | undefined => {
     const html = n.children?.find((c) => c.properties?.className?.includes("katex-html"))
@@ -176,7 +176,7 @@ function Text({ text }: { text: string }) {
           p: ({ children }) => <p>{mentions(children)}</p>,
           li: ({ children }) => <li>{mentions(children)}</li>,
           a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
-          // A dice command quoted in a message (`/骰 1d100`) rolls when clicked, instead of being copied into the box.
+          // 消息里引用的掷骰命令（`/骰 1d100`）点击后直接掷骰，而不是复制进输入框。
           code: ({ className, children }) => {
             const cmd = String(children)
             return !className && /^\/(骰|roll)(\s+\S+)?$/.test(cmd)
@@ -192,9 +192,9 @@ function Text({ text }: { text: string }) {
   )
 }
 
-// The composer registers itself here, so a row's reply button can set what the next message answers.
+// 输入框在这里登记自己，这样每行的回复按钮能设置下一条消息回复的是哪条。
 let startReply: (m: Msg) => void = () => {}
-// Same for files dropped anywhere on the page.
+// 拖到页面任何地方的文件也一样。
 let dropFiles: (files: FileList) => void = () => {}
 const fmtSize = (n: number) => (n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 
@@ -228,7 +228,7 @@ function Divider({ children }: { children: ReactNode }) {
   )
 }
 
-// A line from the chat itself (command results, joins). Commands answer in Markdown, e.g. a bold dice total.
+// 群聊自己发的一行（命令结果、成员加入）。命令用 Markdown 回答，例如加粗的掷骰总数。
 function SystemLine({ text }: { text: string }) {
   return (
     <div className="flex items-center gap-3 py-3 text-xs text-muted-foreground">
@@ -241,8 +241,8 @@ function SystemLine({ text }: { text: string }) {
   )
 }
 
-// One message. Polling keeps unchanged messages as the same objects, so memo skips them.
-// A compact row continues the previous sender's turn: no avatar or name, time shown on hover.
+// 一条消息。轮询时没变的消息保持为同一个对象，所以 memo 会跳过它们。
+// 紧凑行接着上一位发言者的话：不显示头像和名字，悬停时显示时间。
 const Row = memo(function Row({ m, compact, fresh, quote }: { m: Msg; compact: boolean; fresh: boolean; quote?: string }) {
   if (!MEMBERS[m.who]) return <SystemLine text={m.text} />
   return (
@@ -252,7 +252,7 @@ const Row = memo(function Row({ m, compact, fresh, quote }: { m: Msg; compact: b
           ? <span className="block pt-1 text-right text-[10px] tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">{m.ts}</span>
           : <Face id={m.who} className="size-8 sm:size-9" />}
       </div>
-      {/* Right padding keeps the emoji button off the text, also on rows without a name line. */}
+      {/* 右侧留白让表情按钮不压住文字，没有名字行的行也一样。 */}
       <div className="min-w-0 flex-1 pr-14">
         {!compact && (
           <div className="flex items-baseline gap-2">
@@ -307,8 +307,8 @@ const Row = memo(function Row({ m, compact, fresh, quote }: { m: Msg; compact: b
   )
 })
 
-// One line above the input, like Discord's typing indicator: who is working and on what, no avatars.
-// The strip keeps its height when empty so the list does not jump as agents start and stop.
+// 输入框上方的一行，像 Discord 的“正在输入”提示：谁在干活、在干什么，不显示头像。
+// 这一条空着时也保持高度，这样智能体开始和停下时列表不会跳动。
 function Typing({ busy, status, activity, deciding }: { busy: string[]; status: Record<string, Status>; activity: Record<string, Act[]>; deciding: boolean }) {
   const one = busy.length === 1 ? busy[0] : null
   const act = one ? (activity[one] ?? []).at(-1)?.text : undefined
@@ -331,20 +331,20 @@ function Typing({ busy, status, activity, deciding }: { busy: string[]; status: 
 
 type Pending = { key: string; preview: string; kind: "image" | "video" | "file"; name: string; size: number; url?: string }
 
-// The input box keeps its own state, so typing re-renders only this component, not the message list.
+// 输入框自己保存状态，所以打字只重新渲染这个组件，不重新渲染消息列表。
 const Composer = memo(function Composer({ agents }: { agents: string[] }) {
   const [text, setText] = useState("")
   const [mention, setMention] = useState<string | null>(null)
   const [pending, setPending] = useState<Pending[]>([])
   const [error, setError] = useState("")
   const [reply, setReply] = useState<Msg | null>(null)
-  const [quiet, setQuiet] = useState(false)   // "只发群里": post without asking any agent
+  const [quiet, setQuiet] = useState(false)   // “只发群里”：发出去但不叫任何智能体
   const [route, setRoute] = useState<{ to: string[]; why: string; command?: string }>({ to: [], why: "" })
   const fileInput = useRef<HTMLInputElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   const uploading = pending.some((p) => !p.url)
   useEffect(() => { startReply = (m) => { setReply(m); box.current?.focus() }; dropFiles = (fs) => upload(fs) }, [])   // eslint-disable-line
-  // Ask the server who this message would go to, so the sender sees it before sending.
+  // 问服务器这条消息会发给谁，让发送者在发送前就看到。
   useEffect(() => {
     if (!text.trim() && !reply) { setRoute({ to: [], why: "" }); return }
     const t = setTimeout(() => {
@@ -379,7 +379,7 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
     box.current?.focus()
   }
   const matches = mention === null ? [] : agents.filter((a) => name(a).toLowerCase().startsWith(mention.toLowerCase()))
-  // Typing "/" at the start lists the chat commands; picking one fills in its name.
+  // 在开头输入 “/” 会列出群聊命令；选中一个就填入它的名字。
   const cmdQuery = text.match(/^\/(\S*)$/)?.[1]
   const cmds = cmdQuery === undefined ? [] : COMMANDS.filter((c) => c.name.startsWith(cmdQuery))
   const pickCmd = (c: Command) => { setText(`/${c.name} `); box.current?.focus() }
@@ -480,7 +480,7 @@ const Composer = memo(function Composer({ agents }: { agents: string[] }) {
 const FIELD = "w-full rounded-lg border bg-card px-2.5 py-1.5 text-sm outline-none focus:border-brand/50"
 const secs = (st: Status | undefined, now: number) => Math.max(0, Math.round(now - (st?.since ?? now)))
 
-// One member in the list: avatar with a status dot, name, role, and what it is doing right now.
+// 列表里的一个成员：带状态点的头像、名字、角色，以及它此刻在做什么。
 function MemberItem({ id, st, act, now, onOpen }: { id: string; st?: Status; act?: Act; now: number; onOpen: () => void }) {
   const m = MEMBERS[id]
   const working = !!st?.busy && st.phase !== "已收到消息"
@@ -515,7 +515,7 @@ function MemberList({ status, activity, now, onOpen, onAdd }: { status: Record<s
   )
 }
 
-// Settings of one member: role for anyone; model, thinking level, stop and remove for agents run from here.
+// 一个成员的设置：任何人都有角色；由这里运行的智能体还有模型、思考档位、停止和移除。
 function MemberDialog({ id, st, acts, now, onClose }: { id: string | null; st?: Status; acts: Act[]; now: number; onClose: () => void }) {
   const m = id ? MEMBERS[id] : undefined
   const [role, setRole] = useState(""), [model, setModel] = useState(""), [effort, setEffort] = useState(""), [session, setSession] = useState(""), [err, setErr] = useState(""), [sure, setSure] = useState(false)
@@ -526,7 +526,7 @@ function MemberDialog({ id, st, acts, now, onClose }: { id: string | null; st?: 
     if (m.driven && m.adapter) fetch(`api/sessions?type=${m.adapter}`).then((r) => r.json()).then((x) => Array.isArray(x) && setSessions(x)).catch(() => {})
   }, [id])   // eslint-disable-line
   if (!m) return null
-  // "" means automatic: the server then picks the configured default (shown as a hint) for each message.
+  // "" 表示自动：服务器会为每条消息选用配置的默认值（以提示形式显示）。
   const save = () => api("api/member", { member: id, role, ...(m.driven ? { model, effort, ...(session && session !== m.session ? { session } : {}) } : {}) })
     .then(onClose).catch((e) => setErr(String(e.message || e)))
   const levels = (model && m.catalog?.find((y) => y.id === model)?.efforts) || m.efforts || []
@@ -573,8 +573,8 @@ const ago = (t?: number) => {
   return s < 3600 ? `${Math.max(1, Math.round(s / 60))} 分钟前` : s < 86400 ? `${Math.round(s / 3600)} 小时前` : `${Math.round(s / 86400)} 天前`
 }
 
-// A searchable picker in the app's own style (native selects ignore dark mode and cannot search). With `custom`,
-// whatever is typed can be used as the value too, for model names the list does not know.
+// 按本应用风格做的可搜索选择器（原生下拉框不理会深色模式，也不能搜索）。带 `custom` 时，
+// 输入的任何内容也能作为值，用于列表里没有的模型名。
 function Combo({ value, onChange, options, placeholder, custom, empty = "没有匹配的选项" }:
   { value: string; onChange: (v: string) => void; options: Option[]; placeholder: string; custom?: boolean; empty?: string }) {
   const [open, setOpen] = useState(false), [q, setQ] = useState("")
@@ -609,7 +609,7 @@ function Combo({ value, onChange, options, placeholder, custom, empty = "没有�
   )
 }
 
-// A short list of choices as a row of buttons, e.g. thinking levels.
+// 把少量选项做成一排按钮，例如思考档位。
 function Segments({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: Option[] }) {
   return (
     <div className="flex flex-wrap gap-1.5">
@@ -621,8 +621,8 @@ function Segments({ value, onChange, options }: { value: string; onChange: (v: s
   )
 }
 
-// Long working directories keep only their last two folders in the list; the full path shows on hover.
-const RECENT = 150   // messages rendered at first; older ones load on request
+// 很长的工作目录在列表里只保留最后两级文件夹；悬停时显示完整路径。
+const RECENT = 150   // 一开始渲染的消息数；更早的按需加载
 const tailPath = (p?: string) => { const parts = (p ?? "").split("/").filter(Boolean); return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : p ?? "" }
 const sessionOptions = (list: Session[]): Option[] => list.map((x) => ({
   value: x.id, label: x.title || tailPath(x.project) || x.id, full: [x.title, x.project, x.id].filter(Boolean).join("\n"),
@@ -692,7 +692,7 @@ function SettingsDialog({ group, agents, onClose }: { group: Group; agents: stri
   )
 }
 
-// The room's board: one picture with a title and a note, beside the chat. Members and agents replace it with /看板.
+// 群里的看板：一张图配一个标题和一段说明，放在聊天旁边。成员和智能体用 /看板 替换它。
 function BoardView({ board, onEdit }: { board: Board; onEdit: () => void }) {
   const empty = !board.title && !board.text && !board.image
   return (
@@ -753,8 +753,8 @@ function Login({ title, onDone }: { title: string; onDone: () => void }) {
   )
 }
 
-// On phones the keyboard shrinks the visual viewport but not the layout one; size the app to what is visible,
-// so the composer sits right above the keyboard and the newest message stays in view.
+// 手机上键盘会缩小可视视口，但不缩小布局视口；所以按可见区域确定应用大小，
+// 让输入框紧贴在键盘上方，最新消息也保持在视野里。
 function useVisibleViewport() {
   const [vp, setVp] = useState<{ h: number; top: number; kb: boolean } | null>(null)
   useEffect(() => {
@@ -779,12 +779,12 @@ export default function App() {
   const [editing, setEditing] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [settings, setSettings] = useState(false)
-  const [showMembers, setShowMembers] = useState(false)   // phones: the member list opens as a dialog
+  const [showMembers, setShowMembers] = useState(false)   // 手机上：成员列表以对话框打开
   const [dragging, setDragging] = useState(false)
   const [board, setBoard] = useState<Board>({})
   const [editBoard, setEditBoard] = useState(false)
-  const [showBoard, setShowBoard] = useState(false)   // phones and narrow screens: the board opens as a dialog
-  // Files dragged anywhere onto the page go to the composer; a counter tracks enter/leave across child elements.
+  const [showBoard, setShowBoard] = useState(false)   // 手机和窄屏上：看板以对话框打开
+  // 拖到页面任何地方的文件都交给输入框；用一个计数器跟踪在子元素之间的进入和离开。
   useEffect(() => {
     let depth = 0
     const has = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files")
@@ -798,13 +798,13 @@ export default function App() {
   const vp = useVisibleViewport()
   const list = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
-  const ver = useRef("")   // version of the chat log the page last received
-  const [older, setOlder] = useState(0)   // how many messages before the latest RECENT are shown
-  const firstId = useRef<number | null>(null)   // messages after this one arrived while the page was open, and fade in
+  const ver = useRef("")   // 页面上次收到的聊天记录的版本
+  const [older, setOlder] = useState(0)   // 在最新的 RECENT 条之前还显示多少条
+  const firstId = useRef<number | null>(null)   // 这条之后的消息是页面开着时到达的，会淡入
 
   useEffect(() => {
     const poll = async () => {
-      if (document.hidden && firstId.current !== null) return   // a phone in the background should not keep downloading
+      if (document.hidden && firstId.current !== null) return   // 手机在后台时不应该一直下载
       const res = await fetch(`api/state?v=${ver.current}`).catch(() => null)
       if (!res) return
       if (res.status === 401) { setNeedLogin(true); return }
@@ -820,7 +820,7 @@ export default function App() {
         : { title: r.title, default_agent: r.default_agent, rules: r.rules, shared_dir: r.shared_dir, adapter_types: r.adapter_types ?? [] }))
       const ag = r.members.filter((m: Member) => !m.human && !m.former).map((m: Member) => m.id)
       setAgents((a) => (a.join() === ag.join() ? a : ag))
-      // Messages come only when the log changed. Keep the old objects of unchanged ones, so memoized rows are not re-rendered.
+      // 只有聊天记录变了才会发来消息。没变的消息保留旧对象，这样 memo 过的行不会重新渲染。
       if (r.messages) {
         ver.current = r.ver ?? ""
         if (firstId.current === null) firstId.current = r.messages.at(-1)?.id ?? 0
@@ -833,13 +833,13 @@ export default function App() {
     return () => clearInterval(t)
   }, [])
 
-  // Stay pinned to the newest message while the reader is at the end: on new messages, images loading,
-  // the typing rows changing, or the keyboard resizing the list. Scrolled up, the reader is left alone.
+  // 读者停在末尾时一直贴住最新消息：有新消息、图片加载、
+  // 输入提示行变化或键盘改变列表大小时都是如此。读者往上滚动后就不打扰他。
   const atEnd = useRef(true)
   useEffect(() => {
     const el = list.current, inner = content.current
     if (!el || !inner) return
-    // Only scrolling up leaves the end: our own jumps to the bottom fire late scroll events, after images have grown the list.
+    // 只有向上滚动才算离开末尾：我们自己跳到底部会在图片撑大列表之后才触发滚动事件。
     let last = 0
     const onScroll = () => {
       const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
@@ -847,7 +847,7 @@ export default function App() {
       else if (el.scrollTop < last) atEnd.current = false
       last = el.scrollTop
     }
-    // After the first jump, follow new content with a smooth scroll so arriving messages glide in.
+    // 第一次跳转之后，用平滑滚动跟上新内容，让新到的消息滑进来。
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)")
     let first = true
     const ro = new ResizeObserver(() => {
@@ -860,7 +860,7 @@ export default function App() {
 
   if (needLogin) return <Login title={title} onDone={() => setNeedLogin(false)} />
 
-  // "已收到消息" only means a message was routed to that agent; like Discord, show agents only once they actually work.
+  // “已收到消息”只表示有消息路由给了那个智能体；和 Discord 一样，智能体真正开始干活后才显示。
   const byId = Object.fromEntries(msgs.map((m) => [m.id, m]))
   const busy = agents.filter((a) => status[a]?.busy && status[a].phase !== "已收到消息")
   const summary = busy.length
@@ -870,7 +870,7 @@ export default function App() {
   return (
     <TooltipProvider delayDuration={300}>
       <div className="fixed inset-x-0 flex bg-background" style={{ top: vp?.top ?? 0, height: vp ? vp.h : "100dvh" }}>
-      {/* Wide screens: the board stays on the left. */}
+      {/* 宽屏上：看板固定在左边。 */}
       <aside className="hidden w-80 shrink-0 flex-col border-r bg-muted/30 xl:flex">
         <div className="shrink-0 border-b pt-[env(safe-area-inset-top)]"><div className="flex h-14 items-center px-4 text-[15px] font-semibold">看板</div></div>
         <div className="min-h-0 flex-1 overflow-y-auto p-4"><BoardView board={board} onEdit={() => setEditBoard(true)} /></div>
@@ -909,7 +909,7 @@ export default function App() {
               <button onClick={() => setOlder((n) => n + RECENT)} className="mx-auto my-2 block rounded-full border px-3 py-1 text-xs text-muted-foreground hover:bg-accent">
                 显示更早的消息（还有 {msgs.length - RECENT - older} 条）</button>)}
             {msgs.map((m, i) => {
-              if (i < msgs.length - RECENT - older) return null   // phones choke on rendering the whole history
+              if (i < msgs.length - RECENT - older) return null   // 手机渲染全部历史会卡住
               const p = msgs[i - 1]
               const day = m.day && m.day !== p?.day ? m.day : null
               const compact = !day && !!p && p.who === m.who && !!MEMBERS[m.who] && minutes(m.ts) - minutes(p.ts) >= 0 && minutes(m.ts) - minutes(p.ts) <= 5
@@ -928,9 +928,9 @@ export default function App() {
           <div className={FRAME}><Typing busy={busy} status={status} activity={activity} deciding={msgs.at(-1)?.routed?.why === "判断中"} /><Composer agents={agents} /></div>
         </div>
       </div>
-      {/* Desktop: the member list stays on the right, like a chat app's member sidebar. */}
+      {/* 桌面上：成员列表固定在右边，像聊天应用的成员侧栏。 */}
       <aside className="hidden w-80 shrink-0 flex-col border-l bg-muted/30 lg:flex">
-        {/* Same box as the main header (border outside the 56px row), so both bottom lines meet. */}
+        {/* 和主标题栏用同样的盒子（边框在 56px 那一行之外），所以两条底线能接上。 */}
         <div className="shrink-0 border-b pt-[env(safe-area-inset-top)]"><div className="flex h-14 items-center px-4 text-[15px] font-semibold">成员<span className="ml-1.5 font-normal text-muted-foreground">{Object.values(MEMBERS).filter((m) => !m.former).length}</span></div></div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2"><MemberList status={status} activity={activity} now={now} onOpen={setEditing} onAdd={() => setAdding(true)} /></div>
       </aside>

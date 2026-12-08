@@ -1,18 +1,18 @@
-"""Group chat between one person and several local agents.
+"""一个人和几个本地智能体之间的群聊。
 
-Members, avatars and agent settings live in config.json (see config.example.json); the chat log, uploads and
-avatars live in data/. Neither is part of the repository. CHAT_CONFIG and CHAT_DATA point elsewhere if needed.
+成员、头像和智能体设置放在 config.json 里（见 config.example.json）；聊天记录、上传文件和头像放在 data/ 里。
+两者都不属于仓库。需要时可用 CHAT_CONFIG 和 CHAT_DATA 指向别处。
 
-An agent with an "adapter" section is driven by the server through adapters.py (Codex, Claude Code, or any CLI):
-only its final reply is posted, and its progress shows as a one-line status. An agent without one is "external" and
-takes part on its own through the HTTP API or mcp_chat.py. Tool calls and reasoning never enter the chat log.
+带 “adapter” 一节的智能体由服务器通过 adapters.py 驱动（Codex、Claude Code 或任何 CLI）：
+只发出它的最终回复，进度显示为一行状态。没有这一节的智能体是“外接”的，
+通过 HTTP API 或 mcp_chat.py 自己参与。工具调用和推理从不进入聊天记录。
 
-Who answers (route()): everyone sees every message, but only the agents it is routed to start work. A message goes
-to the members it @-mentions or the author it replies to; otherwise to the agent the person was just talking with;
-otherwise one agent is picked by its "about" keywords ("大家怎么看" asks two). Acknowledgements like “好” go to no one,
-agents answer each other only when @-mentioned, and an agent-to-agent exchange stops after max_agent_turns.
+谁来回答（route()）：每个人都能看到每条消息，但只有消息被路由到的智能体才开始干活。消息发给它 @ 到的成员
+或它回复的那条消息的作者；否则发给这个人刚才在交谈的智能体；否则按 “about” 关键词挑一个智能体
+（“大家怎么看”会问两个）。“好”这类应答不发给任何人，智能体之间只在被 @ 时互相回答，
+智能体之间的来回对话到 max_agent_turns 就停。
 
-Run: python3 server.py   then open http://127.0.0.1:8791
+运行：python3 server.py   然后打开 http://127.0.0.1:8791
 """
 import hmac, io, json, os, queue, re, secrets, shutil, threading, time, urllib.parse, urllib.request, uuid
 from collections import deque
@@ -30,17 +30,17 @@ DIST = HERE / 'web' / 'dist'
 CONF_PATH = Path(os.environ.get('CHAT_CONFIG', HERE / 'config.json'))
 CONF = json.loads(CONF_PATH.read_text())
 MEMBERS = {m['id']: m for m in CONF['members']}
-for m in MEMBERS.values():   # older configs named the Codex settings "codex"
+for m in MEMBERS.values():   # 旧配置把 Codex 设置叫作 "codex"
     if m.get('codex') and not m.get('adapter'): m['adapter'] = dict(m.pop('codex'), type='codex')
 HUMAN = next(k for k, m in MEMBERS.items() if m.get('human'))
-AGENTS = [k for k, m in MEMBERS.items() if not m.get('human')]   # changes when members are added or removed
+AGENTS = [k for k, m in MEMBERS.items() if not m.get('human')]   # 增删成员时会变
 SYSTEM = 'system'
-RECEIVED = '已收到消息'   # status of an external agent between a message routed to it and its answer
+RECEIVED = '已收到消息'   # 外接智能体从收到路由给它的消息到作答之间的状态
 MEDIA = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
          '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime'}
 MAX_UPLOAD = 500 << 20
 THUMBS = UPLOADS / 'thumbs'; THUMBS.mkdir(exist_ok=True)
-# Remote access (the ssh tunnel to a public server) needs the PIN in config.json; local agents on 127.0.0.1 do not.
+# 远程访问（通往公网服务器的 ssh 隧道）需要 config.json 里的 PIN；127.0.0.1 上的本地智能体不需要。
 SESS_FILE = DATA / 'sessions.json'
 SESSIONS = set(json.loads(SESS_FILE.read_text())) if SESS_FILE.exists() else set()
 FAILS = {}   # ip -> (count, first_fail_time)
@@ -59,27 +59,27 @@ def pin_ok(ip, pin):
 
 lock = threading.Lock()
 status = {a: {'busy': False, 'phase': '', 'since': 0} for a in AGENTS}
-# What each agent is doing right now (files read, commands run). Shown live on the page, never written to the chat log.
+# 每个智能体此刻在做什么（读的文件、跑的命令）。在页面上实时显示，从不写进聊天记录。
 activity = {a: deque(maxlen=8) for a in AGENTS}
 queues = {a: queue.Queue() for a in AGENTS if MEMBERS[a].get('adapter')}
 runners = {a: adapters.make(MEMBERS[a]['adapter']) for a in queues}
 EMOJI_ONLY = re.compile(r'^[\U0001F300-\U0001FAFF☀-➿️‍]{1,8}$')
 LOCAL_MEDIA = re.compile(r'!\[[^\]]*\]\(((?:/|~/)[^)\s]+)\)')
-# Role, model and thinking level changed at run time (by the person, or an agent for its own role) are kept apart
-# from config.json, in data/members.json, and win over the config values.
-SHARED = DATA / 'shared'; SHARED.mkdir(exist_ok=True)   # the one directory all members may write, for handing files over
-# House rules every agent gets with each message; editable in the settings dialog ("rules" in config.json).
+# 运行时改过的角色、模型和思考档位（由人改，或由智能体改自己的角色）与 config.json 分开保存在
+# data/members.json 里，并优先于配置里的值。
+SHARED = DATA / 'shared'; SHARED.mkdir(exist_ok=True)   # 所有成员都能写的唯一目录，用来交接文件
+# 每个智能体每条消息都会收到的群规；可在设置对话框里修改（config.json 里的 "rules"）。
 RULES = """1. 只在被叫到时回复；先给结论，简短，不确定就说不确定，不编造事实和数据。
 2. 按各自角色分工；别人正在做的事不要重复做；需要别人帮忙时 @ 对方，并说清要什么、给什么材料。
 3. 文件：各自在自己的工作目录里工作；共享目录 {shared} 用来交换文件，产出放在这里，并在群里给出完整路径；不改、不删别人工作目录里的文件；附图或视频用 ![说明](绝对路径)。
 4. 不泄露密钥、口令和私人信息；不对外发消息、不推送代码、不花钱，除非用户在群里明确要求。
 5. 改别人的角色、模型、思考强度前，在群里说明理由；用户的决定优先。"""
-BOARD_FILE = DATA / 'board.json'   # the room's board: one picture, a title and a note, shown beside the chat
+BOARD_FILE = DATA / 'board.json'   # 群里的看板：一张图、一个标题和一段说明，显示在聊天旁边
 board = json.loads(BOARD_FILE.read_text()) if BOARD_FILE.exists() else {}
 
 
 def set_board(who, title=None, text=None, image=None, clear=False):
-    """Replace the board's fields that are given; an agent passes a local image path, the person an upload URL."""
+    """替换看板上给出的字段；智能体传本地图片路径，人传上传后的 URL。"""
     global board
     if clear: board = {}
     else:
@@ -97,19 +97,19 @@ overrides = json.loads(OVERRIDES_FILE.read_text()) if OVERRIDES_FILE.exists() el
 
 
 def setting(a, key):
-    """Current value of role / model / effort for member a: run-time override, else config."""
+    """成员 a 当前的角色 / 模型 / 思考档位：运行时改过的值，否则取配置。"""
     o = overrides.get(a, {})
     if key in o: return o[key]
     return MEMBERS[a].get('role') if key == 'role' else (MEMBERS[a].get('adapter') or {}).get(key)
 
 
 def shown(k):
-    """The name a member goes by in the chat: a nickname set with /昵称, else the configured name."""
+    """成员在群里显示的名字：用 /昵称 设的昵称，否则是配置里的名字。"""
     return (setting(k, 'nick') or MEMBERS[k]['name']) if k in MEMBERS else k
 
 
 def aliases(k):
-    """Every name that refers to member k in an @ or a command: id, configured name and nickname."""
+    """在 @ 或命令里指代成员 k 的所有名字：id、配置里的名字和昵称。"""
     return {k, MEMBERS[k]['name'], setting(k, 'nick')} - {None}
 
 
@@ -119,14 +119,14 @@ def save_conf():
 
 
 def add_member(spec):
-    """Add an agent while the chat runs; it is saved to config.json and starts answering right away."""
+    """在群聊运行时添加智能体；它会保存到 config.json，并立刻开始回答。"""
     mid = re.sub(r'\W+', '-', spec.get('id') or spec['name']).strip('-').lower() or uuid.uuid4().hex[:6]
     if mid in MEMBERS: raise ValueError(f'已有成员 {mid}')
     m = {'id': mid, 'name': spec['name'].strip()}
     for k in ('avatar', 'role', 'about_keywords'):
         if spec.get(k): m[k] = spec[k]
     if spec.get('adapter', {}).get('type'): m['adapter'] = spec['adapter']
-    if m.get('adapter'): adapters.make(m['adapter'])   # fail early on an unknown type
+    if m.get('adapter'): adapters.make(m['adapter'])   # 类型未知时尽早报错
     with lock:
         MEMBERS[mid] = m; AGENTS.append(mid)
         status[mid] = {'busy': False, 'phase': '', 'since': 0}; activity[mid] = deque(maxlen=8)
@@ -138,7 +138,7 @@ def add_member(spec):
 
 
 def remove_member(mid):
-    """Remove an agent; its past messages keep its name and avatar (kept under former_members)."""
+    """移除智能体；它以前的消息保留它的名字和头像（存在 former_members 下）。"""
     with lock:
         m = MEMBERS.pop(mid); AGENTS.remove(mid)
         if mid in runners:
@@ -169,11 +169,11 @@ def state():
     for e in events():
         if e.get('type', 'msg') == 'msg':
             m = dict(e, reactions={}); msgs.append(m); by_id[m['id']] = m
-        elif e['type'] == 'route' and e['target'] in by_id:   # who a message was dispatched to, decided after it was posted
+        elif e['type'] == 'route' and e['target'] in by_id:   # 消息派给了谁，在消息发出后才决定
             by_id[e['target']]['routed'] = {'to': e['to'], 'why': e['why']}
         elif e['type'] == 'react' and e['target'] in by_id:
             r = by_id[e['target']]['reactions']
-            if e['who'] in AGENTS:   # an agent keeps at most one emoji per message; a new one replaces the old
+            if e['who'] in AGENTS:   # 智能体在每条消息上至多保留一个表情；新的替换旧的
                 for k in [k for k, v in r.items() if e['who'] in v and k != e['emoji']]:
                     r[k].remove(e['who'])
             who = r.setdefault(e['emoji'], [])
@@ -187,7 +187,7 @@ def append(e):
 
 
 def plain(text):
-    """Text without code spans and blocks, where an @name is an example, not an address."""
+    """去掉行内代码和代码块后的文字：代码里的 @名字 是示例，不是在叫人。"""
     return re.sub(r'```.*?```|`[^`]*`', ' ', text, flags=re.S)
 
 
@@ -198,15 +198,15 @@ def mentions(text):
 
 
 def store(src, ext):
-    """Copy an uploaded or local media file into data/uploads and return its URL."""
+    """把上传的或本地的媒体文件复制进 data/uploads，返回它的 URL。"""
     name = uuid.uuid4().hex[:12] + ext
     with (UPLOADS / name).open('wb') as f: shutil.copyfileobj(src, f)
     return 'uploads/' + name
 
 
 def thumb(f):
-    """A 1280-pixel JPEG of an uploaded image, made on first request; the chat list loads it instead of the original.
-    Without Pillow, or for GIFs and videos, the original is used."""
+    """上传图片的 1280 像素 JPEG，第一次请求时生成；聊天列表加载它而不是原图。
+    没有 Pillow，或者是 GIF 和视频时，用原文件。"""
     t = THUMBS / (f.stem + '.jpg')
     if t.is_file(): return t
     if f.suffix.lower() not in ('.png', '.jpg', '.jpeg', '.webp'): return f
@@ -223,7 +223,7 @@ def thumb(f):
 
 
 def pull_local_media(text):
-    """Turn agent-written ![caption](/local/file.png) into attachments, so agents can show local images and videos."""
+    """把智能体写的 ![说明](/local/file.png) 变成附件，让智能体能展示本地图片和视频。"""
     urls = []
     def sub(m):
         p = Path(m.group(1)).expanduser()
@@ -238,12 +238,12 @@ IMAGE_TYPES = {v: k for k, v in MEDIA.items() if v.startswith('image/')}
 
 
 def cache_remote_images(text):
-    """Store remote images an agent links to and point the message at our copies: phones in mainland China often
-    cannot reach the original hosts, and links rot. A link that fails to download is left as it is."""
+    """保存智能体链接的远程图片，让消息指向我们的副本：中国大陆的手机常常连不上原站，链接也会失效。
+    下载失败的链接保持原样。"""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def sub(m):
         try:
-            # Hosts with hotlink protection refuse a request without a Referer; their own origin passes.
+            # 有防盗链的网站会拒绝不带 Referer 的请求；带上它自己的源站地址就能通过。
             u = urllib.parse.urlsplit(m.group(2))
             req = urllib.request.Request(m.group(2), headers={'User-Agent': 'Mozilla/5.0', 'Referer': f'{u.scheme}://{u.netloc}/'})
             with opener.open(req, timeout=15) as r:
@@ -260,8 +260,8 @@ ACK = re.compile(r'^(好+|好的|好吧|嗯+|哦+|收到|ok|okay|行|可以|谢�
 EVERYONE = re.compile(r'大家|你们|各位|都说说')
 
 
-# External agent -> time of its last request; agents the server drives are always online. A restart counts as a
-# sign of life, so a restart does not mark every external agent offline until its next heartbeat.
+# 外接智能体 -> 它最后一次请求的时间；服务器驱动的智能体总是在线。重启也算一次存活信号，
+# 这样重启后不会把所有外接智能体都标成离线，直到它们下一次心跳。
 last_seen = {a: time.time() for a in AGENTS}
 
 
@@ -269,32 +269,32 @@ def online(a):
     return a in runners or time.time() - last_seen.get(a, 0) < CONF.get('presence_seconds', 600)
 
 
-DISPATCH = '判断中'   # route() result meaning: let the dispatcher model decide, after the message is posted
+DISPATCH = '判断中'   # route() 的这个结果表示：消息发出后交给分派模型决定
 
 
 def route(who, text, mentioned, reply_to=None, to=None, msgs=None):
-    """Which agents should start work on this message, and why (shown to the sender before sending)."""
+    """哪些智能体应该为这条消息开始干活，以及原因（发送前显示给发送者）。"""
     msgs = state() if msgs is None else msgs
     by_id = {m['id']: m for m in msgs}
     if to is not None: return [a for a in to if a in AGENTS and a != who], '指定'
-    if who == HUMAN and re.search(r'@(all|所有人|全体|大家)(?![A-Za-z0-9_])', plain(text), re.I):   # only the person may wake everyone
+    if who == HUMAN and re.search(r'@(all|所有人|全体|大家)(?![A-Za-z0-9_])', plain(text), re.I):   # 只有人能叫醒所有人
         return [a for a in AGENTS if a != who and online(a)], '@所有人'
     if mentioned: return [a for a in mentioned if a in AGENTS and a != who], '点名'
-    # Starting a message with someone's name ("claude 你怎么…") addresses them as surely as an @.
+    # 消息以某人的名字开头（“claude 你怎么…”），和 @ 一样是在叫他。
     lead = next((a for a in AGENTS if a != who and re.match(r'\s*(' + '|'.join(map(re.escape, aliases(a))) + r')(?![A-Za-z0-9_])', text, re.I)), None)
     if lead: return [lead], '点名'
     if reply_to in by_id and by_id[reply_to]['who'] in AGENTS and by_id[reply_to]['who'] != who:
         return [by_id[reply_to]['who']], '回复'
-    if who != HUMAN:   # agents answer each other only when addressed, and an answer goes back to the agent that asked
+    if who != HUMAN:   # 智能体之间只在被叫到时互相回答，回答发回给提问的那个智能体
         asked = next((m for m in reversed(msgs[-20:]) if who in (m.get('routed') or {}).get('to', [])), None)
         if asked and asked['who'] in AGENTS and asked['who'] != who: return [asked['who']], '回复'
         return [], ''
     if ACK.match(text.strip()): return [], '不需要回复'
-    live = [a for a in AGENTS if online(a)]   # an agent that is not listening would leave the message unanswered
+    live = [a for a in AGENTS if online(a)]   # 不在听的智能体会让消息没人回答
     if not live: return [], '没有在线的成员'
     if EVERYONE.search(text): return live[:CONF.get('everyone_limit', 2)], '问大家'
-    # The agent the person's last message went to keeps the floor for a while; an agent that merely posted in between
-    # (a report, a daily digest) does not take it over.
+    # 人上一条消息发给的智能体会在一段时间内保有发言权；中间只是发了条消息的智能体（一份报告、一份每日摘要）
+    # 不会接过发言权。
     for m in reversed(msgs[-12:]):
         if time.time() - m.get('at', 0) > CONF.get('follow_seconds', 600): break
         if m['who'] == HUMAN and (m.get('routed') or {}).get('to'):
@@ -316,8 +316,8 @@ dispatcher = adapters.make(CONF['dispatcher']) if CONF.get('dispatcher') else No
 
 
 def dispatch(m):
-    """Ask a small, fast model who should answer m, from the members' roles and the recent chat. Falls back to
-    keyword matching if it fails or answers with nobody valid."""
+    """根据成员的角色和最近的聊天，问一个小而快的模型该由谁回答 m。它失败了或答出的人都无效时，
+    退回关键词匹配。"""
     live = [a for a in AGENTS if online(a)]
     msgs = state()
     names = shown
@@ -340,7 +340,7 @@ def dispatch(m):
 
 
 def _prune_dispatcher_sessions():
-    """Each dispatch is a fresh one-shot dsh session; drop the ones older than ten minutes."""
+    """每次分派都是一个新的一次性 dsh 会话；删掉超过十分钟的。"""
     cwd = (CONF.get('dispatcher') or {}).get('cwd')
     if not cwd: return
     d = Path('~/.dsh/sessions').expanduser() / ('--' + str(Path(cwd).resolve()).lstrip('/').replace('/', '-') + '--')
@@ -357,7 +357,7 @@ def deliver(m, targets):
 
 
 def unanswered(m, a):
-    """An external agent was given a message but showed no sign of life: hand it to an agent the server runs."""
+    """外接智能体收到了消息却没有动静：把消息交给服务器运行的智能体。"""
     if a not in MEMBERS or last_seen.get(a, 0) > m['at']: return
     if status.get(a, {}).get('phase') == RECEIVED: status[a] = {'busy': False, 'phase': '', 'since': time.time()}
     alt = next((x for x in AGENTS if x in runners and x != m['who']), None)
@@ -368,7 +368,7 @@ def unanswered(m, a):
 
 
 def agent_turns(msgs):
-    """How many agent messages have followed each other since the person last spoke."""
+    """自人上次发言以来，智能体连续发了多少条消息。"""
     n = 0
     for m in reversed(msgs):
         if m['who'] == HUMAN: break
@@ -376,7 +376,7 @@ def agent_turns(msgs):
     return n
 
 
-COMMANDS = [   # name, aliases, usage, what it does; listed for the composer's "/" menu
+COMMANDS = [   # 名字、别名、用法、作用；列在输入框的 “/” 菜单里
     ('角色', ['role'], '/角色 @成员 描述', '设置成员的角色，"自动"清除'),
     ('模型', ['model'], '/模型 @成员 模型名', '指定成员用的模型，"自动"恢复默认'),
     ('思考', ['effort', 'thinking'], '/思考 @成员 档位', '指定思考强度，"自动"恢复默认'),
@@ -399,7 +399,7 @@ def member_line(k):
 
 
 def command(text):
-    """Run a /command from the person; returns the reply posted as a system line, or None if text is not one."""
+    """执行人发的 /命令；返回作为系统消息发出的回复，text 不是命令时返回 None。"""
     m = re.match(r'^/(\S+)\s*(.*)$', text.strip(), re.S)
     if not m: return None
     name = next((c for c, al, *_ in COMMANDS if m.group(1) in (c, *al)), None)
@@ -453,8 +453,8 @@ EFFORT_WORDS = {'低': 'low', '中': 'medium', '中等': 'medium', '高': 'high'
 
 
 def nl_command(text):
-    """Map a plain request such as “让 Astra 换成 xx 模型” to the /command it means, or None. Only short, clearly
-    phrased requests match, so ordinary chat that happens to mention a model is not taken as an order."""
+    """把“让 Astra 换成 xx 模型”这样的普通请求映射成它对应的 /命令，否则返回 None。只匹配简短、说法明确的请求，
+    这样碰巧提到某个模型的普通聊天不会被当成命令。"""
     t = text.strip()
     if len(t) > 60 or '\n' in t: return None
     g = re.match(r'^(?:把|将)?\s*群名\s*(?:改成|改为|换成|设为|叫)\s*[“"]?(.+?)[”"]?\s*$', t)
@@ -479,7 +479,7 @@ def nl_command(text):
 
 
 def visible(m, viewer):
-    """A whisper is shown only to its author and the members it is addressed to."""
+    """悄悄话只显示给作者和它发给的成员。"""
     return not m.get('whisper') or viewer == m['who'] or viewer in m['whisper']
 
 
@@ -495,7 +495,7 @@ def post(who, text, images=(), reply_to=None, to=None, files=(), whisper=None):
         if reply_to: m['reply_to'] = int(reply_to)
         if files: m['files'] = list(files)
         if whisper: m['whisper'] = list(whisper)
-        targets, why = ([], '') if who == SYSTEM else route(who, text, m['mentions'], m.get('reply_to'), to, msgs)   # system lines never wake anyone
+        targets, why = ([], '') if who == SYSTEM else route(who, text, m['mentions'], m.get('reply_to'), to, msgs)   # 系统消息从不叫醒任何人
         if whisper: targets, why = [a for a in whisper if a in AGENTS and a != who], '悄悄话'
         if who in AGENTS and agent_turns(msgs) + 1 >= CONF.get('max_agent_turns', 4): targets, why = [], '对话轮数到上限'
         if targets or why == DISPATCH: m['routed'] = {'to': targets, 'why': why}
@@ -524,7 +524,7 @@ ROLE_HINT = ('（群里有命令可用：/角色 @成员 描述、/模型 @成�
 
 
 def run_agent_commands(a, reply):
-    """Execute /command lines an agent put in its reply (on itself when no member is named) and drop them from it."""
+    """执行智能体写在回复里的 /命令 行（没有点名成员时作用于它自己），并把这些行从回复里去掉。"""
     kept = []
     for line in reply.split('\n'):
         cmd = line.strip()
@@ -552,17 +552,17 @@ def _default_effort_label(k):
 
 
 def _default_effort(conf, deep):
-    """Codex gets low for chat and medium for deep work unless configured; other CLIs keep their own default."""
+    """除非另有配置，Codex 闲聊用 low，正事用 medium；其他 CLI 保留它们自己的默认值。"""
     codex = conf.get('type') == 'codex'
     return conf.get('deep_effort', 'medium' if codex else None) if deep else conf.get('effort', 'low' if codex else None)
 
 
-given = {}   # agent -> id of the newest message its prompts have carried
+given = {}   # 智能体 -> 它的提示里带过的最新消息的 id
 
 
 class Floor:
-    """Agents speak one at a time, in the order they were called. Each one builds its prompt only when its turn
-    comes, so it reads whatever the agents before it just said instead of everyone answering the same moment."""
+    """智能体按被叫到的顺序一个一个发言。每个智能体轮到自己时才拼提示，所以它能读到前面的智能体
+    刚说的话，而不是大家在同一时刻一起回答。"""
     def __init__(self): self.cv, self.line = threading.Condition(), []
 
     def enter(self, a):
@@ -581,13 +581,13 @@ RECHECK = ('（你想的时候群里又有了新消息：\n{news}\n你刚才准�
 
 
 def worker(a):
-    """One thread per adapter-driven agent: its messages are answered strictly in order, one run at a time."""
+    """每个由适配器驱动的智能体一个线程：它的消息严格按顺序回答，一次只跑一个。"""
     ad, conf, name = runners[a], MEMBERS[a]['adapter'], MEMBERS[a]['name']
     names = shown
     while True:
         batch = [queues[a].get()]
-        while not queues[a].empty(): batch.append(queues[a].get())   # answer a backlog once, not message by message
-        if None in batch: return   # the member was removed
+        while not queues[a].empty(): batch.append(queues[a].get())   # 积压的消息一次回答，不逐条回答
+        if None in batch: return   # 成员已被移除
         status[a] = {'busy': True, 'phase': '等别人说完', 'since': time.time()}
         floor.enter(a)
         try: answer(a, batch)
@@ -595,7 +595,7 @@ def worker(a):
 
 
 def answer(a, batch):
-    """Build one prompt for a batch of messages, run the agent, check the room again, and post its reply."""
+    """为一批消息拼一个提示，运行智能体，再看一遍群里的情况，然后发出它的回复。"""
     ad, conf, name = runners[a], MEMBERS[a]['adapter'], MEMBERS[a]['name']
     names = shown
     if True:
@@ -611,10 +611,10 @@ def answer(a, batch):
         rules = CONF.get('rules', RULES).format(shared=SHARED)
         prompt = (f'（群成员：{roster}。{mine}）\n（群规：\n{rules}）\n' + '\n'.join(map(line, batch)) + '\n\n'
                   + conf.get('instructions', INSTRUCTIONS).format(name=name) + ROLE_HINT)
-        # Light chat goes to a faster model; anything matching deep_pattern (or long) gets the main one.
+        # 闲聊交给更快的模型；匹配 deep_pattern 的（或很长的）交给主模型。
         deep = len(prompt) > 400 or (conf.get('deep_pattern') and re.search(conf['deep_pattern'], prompt))
-        # An agent only gets the messages routed to it, so "你呢" would make no sense alone: add what was said in the
-        # room since it last spoke (or the last few messages the first time), including dice and other system lines.
+        # 智能体只收到路由给它的消息，单独一句“你呢”就没法理解：所以加上它上次发言以来群里说过的话
+        # （第一次则加最近几条），包括掷骰和其他系统消息。
         since = given.get(a) or max((x['id'] for x in by_id.values() if x['who'] == a and x['id'] < batch[0]['id']), default=batch[0]['id'] - 9)
         asked = {b['id'] for b in batch}
         earlier = [x for x in by_id.values() if x['id'] > since and x['id'] not in asked and x['who'] != a and visible(x, a)][-40:]
@@ -622,7 +622,7 @@ def answer(a, batch):
             prompt = ('（你上次发言以来群里的其他消息，供理解上下文：\n' + '\n'.join(line(x)[:400] for x in earlier) + '）\n（下面是需要你回复的：）\n'
                       + prompt)
         given[a] = seen = max(by_id, default=0)
-        # A model or thinking level set at run time is used as is; otherwise light chat goes to chat_model.
+        # 运行时设过的模型或思考档位照用；否则闲聊交给 chat_model。
         ad.conf = dict(conf, model=overrides.get(a, {}).get('model') or (conf.get('model') if deep else conf.get('chat_model', conf.get('model'))),
                        effort=overrides.get(a, {}).get('effort') or _default_effort(conf, deep))
         pics = [p for p in media if MEDIA.get(Path(p).suffix, '').startswith('image/')]
@@ -636,15 +636,15 @@ def answer(a, batch):
         try:
             reply = ad.run(prompt, pics if ad.sees_images else [], lambda ph: status[a].update(phase=ph), lambda t: act(a, t))
             reply = re.sub(r'^\s*\[' + re.escape(name) + r'\]\s*', '', reply, flags=re.I).strip()
-            # Someone (usually the person) may have spoken while the agent was thinking: show it what changed and
-            # let it keep, revise or drop the draft. Once only, so a busy room cannot keep an agent from answering.
+            # 智能体思考时可能有人（通常是人）说了话：把变化给它看，让它保留、修改或放弃草稿。
+            # 只做一次，这样群里再热闹也不会让智能体一直答不出来。
             news = [x for x in state() if x['id'] > seen and x['who'] != a and visible(x, a)]
             if news and reply:
                 status[a].update(phase='看到新消息，重新核对')
                 reply = ad.run(RECHECK.format(news='\n'.join(line(x)[:400] for x in news), draft=reply), [],
                                lambda ph: None, lambda t: act(a, t)).strip()
                 given[a] = news[-1]['id']
-                held = []   # messages it has now read need no second answer
+                held = []   # 它现在已经读过的消息不需要再答一次
                 while not queues[a].empty(): held.append(queues[a].get())
                 for x in held:
                     if x is None or x['id'] > news[-1]['id']: queues[a].put(x)
@@ -663,7 +663,7 @@ def answer(a, batch):
 
 
 class Body:
-    """The first n bytes of a request body, read in chunks so a large video never sits in memory whole."""
+    """请求体的前 n 个字节，分块读取，这样大视频不会整个放进内存。"""
     def __init__(self, f, n): self.f, self.left = f, n
 
     def read(self, k=1 << 20):
@@ -683,7 +683,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers(); self.wfile.write(b)
 
-    remote = False   # True on the port the ssh tunnel forwards to: every request there needs the PIN session
+    remote = False   # 在 ssh 隧道转发到的端口上为 True：那里的每个请求都需要 PIN 登录会话
 
     def ip(self):
         return (self.headers.get('X-Real-IP') if self.remote else None) or self.client_address[0]
@@ -697,7 +697,7 @@ class H(BaseHTTPRequestHandler):
         return bool(m and m.group(1) in SESSIONS)
 
     def send_file(self, f, headers=()):
-        """Serve a media file with Range support: Safari on iOS only plays video that way."""
+        """支持 Range 地提供媒体文件：iOS 上的 Safari 只有这样才播放视频。"""
         size = f.stat().st_size
         start, end = 0, size - 1
         r = re.match(r'bytes=(\d*)-(\d*)', self.headers.get('Range', ''))
@@ -719,13 +719,13 @@ class H(BaseHTTPRequestHandler):
         path = self.path.split('?')[0]
         if path.startswith(('/api/', '/uploads/', '/avatars/')) and not self.authed(): return self.send(401, {'error': 'login'})
         if path == '/api/state':
-            # An external agent may read a message and decide not to answer; don't show it as busy forever.
+            # 外接智能体可能读了消息后决定不回答；别让它一直显示为忙碌。
             for a in AGENTS:
                 if status[a]['busy'] and status[a]['phase'] == RECEIVED and time.time() - status[a]['since'] > 120:
                     status[a] = {'busy': False, 'phase': '', 'since': time.time()}
             members = [{'id': k, 'name': shown(k), 'base_name': m['name'] if setting(k, 'nick') else None, 'human': bool(m.get('human')), 'driven': k in queues,
                         'adapter': (m.get('adapter') or {}).get('type'), 'role': setting(k, 'role'),
-                        # model / effort: what was chosen at run time (None = automatic); *_default: what automatic means
+                        # model / effort：运行时选定的值（None 表示自动）；*_default：自动具体是什么
                         'model': overrides.get(k, {}).get('model'), 'effort': overrides.get(k, {}).get('effort'),
                         'model_default': _default_model_label(k), 'effort_default': _default_effort_label(k),
                         'models': runners[k].models_hint() if k in runners else [],
@@ -738,7 +738,7 @@ class H(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs, urlparse
             q = parse_qs(urlparse(self.path).query)
             viewer = q.get('who', [HUMAN])[0] if self.local() else HUMAN
-            # The page polls every second; resend the messages only when the log has changed since its last copy.
+            # 页面每秒轮询一次；只有聊天记录在它上次拿到之后变了，才重发消息。
             st = LOG.stat() if LOG.exists() else None
             ver = f'{st.st_size}-{st.st_mtime_ns}' if st else '0'
             body = {'title': CONF.get('title', '群聊'), 'default_agent': CONF.get('default_agent'),
@@ -747,12 +747,12 @@ class H(BaseHTTPRequestHandler):
                     'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time(), 'ver': ver}
             if q.get('v', [''])[0] != ver: body['messages'] = [x for x in state() if visible(x, viewer)]
             return self.send(200, body)
-        if path == '/api/sessions':   # an adapter's sessions on this machine, for the add-member dialog
+        if path == '/api/sessions':   # 某个适配器在本机上的会话，供添加成员对话框使用
             from urllib.parse import parse_qs, urlparse
             t = parse_qs(urlparse(self.path).query).get('type', [''])[0]
             if t not in adapters.ADAPTERS: return self.send(400, {'error': 'type'})
             return self.send(200, adapters.make({'type': t}).sessions()[:30])
-        if path == '/api/route':   # who would be asked if the person sent this now; the composer shows it
+        if path == '/api/route':   # 如果人现在发出这条，会问谁；输入框会显示出来
             from urllib.parse import parse_qs, urlparse
             q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
             text = q.get('text', '')
@@ -764,7 +764,7 @@ class H(BaseHTTPRequestHandler):
         if path.startswith(('/uploads/', '/avatars/')):
             f = (UPLOADS if path.startswith('/uploads/') else AVATARS) / Path(path).name
             if not f.is_file(): return self.send(404, {})
-            if f.suffix.lower() not in MEDIA:   # other files are always downloads, never rendered on this origin
+            if f.suffix.lower() not in MEDIA:   # 其他文件一律作为下载，从不在这个源下渲染
                 from urllib.parse import parse_qs, urlparse, quote
                 nm = parse_qs(urlparse(self.path).query).get('name', [f.name])[0]
                 return self.send_file(f, [('Content-Disposition', f"attachment; filename*=UTF-8''{quote(nm)}"), ('X-Content-Type-Options', 'nosniff')])
@@ -776,9 +776,9 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if self.path == '/api/upload':   # raw file body; its type comes from Content-Type
+        if self.path == '/api/upload':   # 请求体就是文件本身；类型取自 Content-Type
             if not self.authed(): return self.send(401, {'error': 'login'})
-            # Images and video by their type; any other file keeps the extension of its name (X-Filename, URL-encoded).
+            # 图片和视频按类型定扩展名；其他文件保留文件名里的扩展名（X-Filename，URL 编码）。
             from urllib.parse import unquote
             ext = {v: k for k, v in MEDIA.items() if k != '.jpeg'}.get(self.headers.get('Content-Type', '').split(';')[0])
             if not ext: ext = (re.search(r'\.[A-Za-z0-9]{1,8}$', unquote(self.headers.get('X-Filename', ''))) or re.match('', '')).group(0).lower() or '.bin'
@@ -793,15 +793,15 @@ class H(BaseHTTPRequestHandler):
         if not self.authed(): return self.send(401, {'error': 'login'})
         who = d.get('who', HUMAN)
         if who in AGENTS and self.local(): last_seen[who] = time.time()
-        if not self.local() and who != HUMAN: return self.send(403, {'error': 'remote clients post as the human member only'})
+        if not self.local() and who != HUMAN: return self.send(403, {'error': '远程客户端只能以人的身份发言'})
         if who not in MEMBERS: return self.send(400, {'error': 'who'})
         if self.path == '/api/send' and who == HUMAN and d.get('text', '').strip():
-            bare = re.sub(r'^(\s*@\S+)+\s*', '', d['text']).strip()   # "@all /骰 1d100" is still a command
+            bare = re.sub(r'^(\s*@\S+)+\s*', '', d['text']).strip()   # “@all /骰 1d100” 仍然是命令
             cmd = bare if bare.startswith('/') else nl_command(d['text'])
             out = command(cmd) if cmd else None
             if out is not None:
                 m = post(who, d['text'], to=[]); post(SYSTEM, (f'执行 `{cmd}`：\n' if cmd != d['text'].strip() else '') + out)
-                if re.match(r'/(骰|roll)\b', cmd):   # a roll is a move in a game: whoever the person is playing with should see it
+                if re.match(r'/(骰|roll)\b', cmd):   # 掷骰是游戏里的一步：和人一起玩的成员应该看到
                     targets, why = route(HUMAN, d['text'], mentions(d['text']))
                     if why != DISPATCH and targets:
                         with lock: append({'type': 'route', 'target': m['id'], 'to': targets, 'why': why})
@@ -819,31 +819,31 @@ class H(BaseHTTPRequestHandler):
             post(SYSTEM, f"{m['name']} 加入了群聊"); return self.send(200, {'id': m['id']})
         if self.path == '/api/members/remove' and who == HUMAN and d.get('member') in AGENTS:
             m = remove_member(d['member']); post(SYSTEM, f"{m['name']} 已被移出群聊"); return self.send(200, {})
-        if self.path == '/api/board':   # the person (upload URL) or a local agent (image path) updates the board
+        if self.path == '/api/board':   # 人（上传后的 URL）或本地智能体（图片路径）更新看板
             img = d.get('image') if (d.get('image') or '').startswith('uploads/') or (who in AGENTS and self.local()) else None
             b = set_board(who, d.get('title'), d.get('text'), img, bool(d.get('clear')))
             return self.send(200, b)
-        if self.path == '/api/settings' and who == HUMAN:   # group-wide options
+        if self.path == '/api/settings' and who == HUMAN:   # 全群的选项
             for k in ('title', 'default_agent', 'rules'):
                 if k in d: CONF[k] = d[k]
             save_conf(); return self.send(200, {})
-        if self.path == '/api/member' and d.get('member') in MEMBERS:   # role, model and thinking level of any member
+        if self.path == '/api/member' and d.get('member') in MEMBERS:   # 任一成员的角色、模型和思考档位
             k = d['member']
             for key in ('role', 'model', 'effort'):
                 if key in d: set_setting(k, key, d[key])
-            if d.get('session') and k in runners and who == HUMAN:   # bind the agent to another of its sessions
+            if d.get('session') and k in runners and who == HUMAN:   # 把智能体绑定到它的另一个会话
                 MEMBERS[k]['adapter']['session'] = d['session']; runners[k].conf['session'] = d['session']; save_conf()
             return self.send(200, {'line': member_line(d['member'])})
         if self.path == '/api/send':
             images = [u for u in d.get('images') or [] if re.fullmatch(r'uploads/[0-9a-f]{12}\.\w+', u)]
             attached = [{'url': f['url'], 'name': str(f.get('name', ''))[:200], 'size': int(f.get('size') or 0)}
                         for f in d.get('attachments') or [] if isinstance(f, dict) and re.fullmatch(r'uploads/[0-9a-f]{12}\.\w+', str(f.get('url')))]
-            if who in AGENTS:   # local agents may also attach files by path
+            if who in AGENTS:   # 本地智能体也可以按路径附文件
                 text, extra = pull_local_media(''.join('![](%s)' % p for p in d.get('files') or []))
                 images += extra
                 if text: return self.send(400, {'error': '附件不存在或格式不支持: ' + text})
             if who in queues or not (d.get('text', '').strip() or images or attached): return self.send(400, {'error': 'empty'})
-            text = run_agent_commands(who, d.get('text', '')) if who in AGENTS else d.get('text', '')   # external agents run commands too
+            text = run_agent_commands(who, d.get('text', '')) if who in AGENTS else d.get('text', '')   # 外接智能体也能执行命令
             if who in AGENTS: status[who] = {'busy': False, 'phase': '', 'since': time.time()}
             if not (text.strip() or images or attached): return self.send(200, {})
             to = d.get('to') if isinstance(d.get('to'), list) else None
@@ -851,25 +851,24 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, post(who, text, images, d.get('reply_to'), to, attached, wh))
         if self.path == '/api/react' and d.get('emoji') and d.get('target'):
             react(d['target'], d['emoji'], who)
-            if who in AGENTS and status[who]['phase'] == RECEIVED: status[who] = {'busy': False, 'phase': '', 'since': time.time()}   # an emoji is an answer
+            if who in AGENTS and status[who]['phase'] == RECEIVED: status[who] = {'busy': False, 'phase': '', 'since': time.time()}   # 一个表情也算回答
             return self.send(200, {})
-        if self.path == '/api/cancel' and who == HUMAN and d.get('agent') in runners:   # stop that agent's current run
+        if self.path == '/api/cancel' and who == HUMAN and d.get('agent') in runners:   # 停止那个智能体当前的运行
             while not queues[d['agent']].empty(): queues[d['agent']].get()
             runners[d['agent']].cancel(); return self.send(200, {})
-        if self.path == '/api/presence' and who in AGENTS: return self.send(200, {})   # a heartbeat from an external agent
+        if self.path == '/api/presence' and who in AGENTS: return self.send(200, {})   # 外接智能体的心跳
         if self.path == '/api/activity' and who in AGENTS and d.get('text'):
             act(who, d['text']); return self.send(200, {})
         if self.path == '/api/status' and who in AGENTS:
             status[who] = {'busy': bool(d.get('busy')), 'phase': d.get('phase', ''), 'since': time.time()}
             if not d.get('busy'): activity[who].clear()
             return self.send(200, {})
-        self.send(400, {'error': 'bad request'})
+        self.send(400, {'error': '请求无效'})
 
 
 def scheduler():
-    """Each config.json "schedule" entry is whispered by the system to its member once a day at its time, so a driven
-    agent does the job in its own session and posts the result as its reply. A run missed while the chat was down is
-    made up if the chat comes back within three hours."""
+    """config.json 里 “schedule” 的每一项，每天到点由系统用悄悄话发给对应成员，这样被驱动的智能体在自己的会话里
+    完成这件事，并把结果作为回复发出。群聊停机时错过的那次，如果群聊在三小时内恢复，会补上。"""
     f = DATA / 'schedule.json'
     done = json.loads(f.read_text()) if f.exists() else {}
     while True:
@@ -887,7 +886,7 @@ def scheduler():
 if __name__ == '__main__':
     for a in queues: threading.Thread(target=worker, args=(a,), daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
-    if CONF.get('remote_port'):   # the ssh reverse tunnel to the public server lands here
+    if CONF.get('remote_port'):   # 通往公网服务器的 ssh 反向隧道落在这里
         R = type('R', (H,), {'remote': True})
         threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', CONF['remote_port']), R).serve_forever, daemon=True).start()
     ThreadingHTTPServer(('127.0.0.1', CONF.get('port', 8791)), H).serve_forever()

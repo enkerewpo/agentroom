@@ -1,14 +1,13 @@
-"""MCP server (stdio) that lets a local agent take part in the group chat.
+"""让本地智能体参与群聊的 MCP 服务器（stdio）。
 
-CHAT_WHO is the agent's member id in config.json. A member the chat server drives itself (a "codex" member) has its
-final message posted by server.py, so it only gets read_messages and react; any other agent also gets send_message
-and set_status.
+CHAT_WHO 是这个智能体在 config.json 里的成员 id。由聊天服务器自己驱动的成员（例如 “codex” 成员）的最终消息
+由 server.py 发出，所以它只有 read_messages 和 react；其他智能体还有 send_message 和 set_status。
 """
 import json, os, sys, urllib.request
 
 WHO = os.environ.get('CHAT_WHO', 'Claude')
 API = os.environ.get('CHAT_API', 'http://127.0.0.1:8791')
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the chat runs on localhost; never use a proxy
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 群聊跑在本机上；绝不走代理
 
 TOOLS = {
     'read_messages': ('读取群聊最近的消息（含编号、发言人、@对象、附件和表情回应）。',
@@ -54,7 +53,7 @@ def call(name, a):
 for line in sys.stdin:
     req = json.loads(line)
     rid, method = req.get('id'), req.get('method')
-    if rid is None: continue   # notifications
+    if rid is None: continue   # 通知
     if method == 'initialize':
         res = {'protocolVersion': req['params'].get('protocolVersion', '2025-06-18'), 'capabilities': {'tools': {}},
                'serverInfo': {'name': 'groupchat', 'version': '1'}}

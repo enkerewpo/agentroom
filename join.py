@@ -1,9 +1,9 @@
-"""Add an agent to the chat with one of its existing sessions on this machine.
+"""用智能体在本机上已有的某个会话把它加进群聊。
 
-  python3 join.py codex                      list recent Codex sessions
+  python3 join.py codex                      列出最近的 Codex 会话
   python3 join.py claude-code 3 --as claude --name Claude
-                                             bind session #3 to member "claude" in config.json (created if missing)
-Restart server.py afterwards. Members without an adapter join on their own through the HTTP API or mcp_chat.py.
+                                             把第 3 个会话绑定到 config.json 里的成员 “claude”（没有就新建）
+之后重启 server.py。没有适配器的成员通过 HTTP API 或 mcp_chat.py 自己加入。
 """
 import argparse, json, os
 from pathlib import Path

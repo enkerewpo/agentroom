@@ -1,8 +1,8 @@
-"""Start a fresh, compact Codex session for a codex-driven member and point config.json at it.
+"""为一个由 Codex 驱动的成员开一个精简的新 Codex 会话，并让 config.json 指向它。
 
-A long-lived session grows with every turn (page images, file reads) until a single reply takes minutes.
-The new session is seeded with the member's "seed" text from config.json and the last 40 chat messages.
-Run: python3 new_codex_session.py <member-id>   (with server.py stopped; start it again afterwards)
+长期使用的会话每轮都会变大（页面图片、读过的文件），直到一次回复就要几分钟。
+新会话用 config.json 里这个成员的 “seed” 文字和最近 40 条群聊消息作开头。
+运行：python3 new_codex_session.py <member-id>   （先停掉 server.py，完成后再启动）
 """
 import json, subprocess, sys
 from pathlib import Path
