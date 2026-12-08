@@ -5,6 +5,8 @@ Fails silently when the chat server is not running.
 """
 import json, os, sys, urllib.request
 
+sys.exit(0)   # no session reports through this hook any more; a running session keeps the hook it started with
+
 try:
     d = json.load(sys.stdin)
     t, a = d.get('tool_name', ''), d.get('tool_input') or {}
