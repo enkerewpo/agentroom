@@ -8,10 +8,10 @@
 它把最后打印的消息记在 data/watch-<member>.last 里，所以重启后既不重复也不漏消息。
 不是发给这个成员的悄悄话不显示，和页面上一样。
 """
-import json, os, sys, time, urllib.request
+import json, os, sys, time, urllib.parse, urllib.request
 from pathlib import Path
 
-URL = os.environ.get('CHAT_URL', 'http://127.0.0.1:8791').rstrip('/')
+URL = (os.environ.get('CHAT_API') or os.environ.get('CHAT_URL') or 'http://127.0.0.1:8791').rstrip('/')   # 和 mcp_chat.py 一样用 CHAT_API；CHAT_URL 是旧名字
 WHO = os.environ.get('CHAT_WHO') or sys.exit('set CHAT_WHO to the member id this watch is for')
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 群聊在本机；绝不经过代理
 LAST = Path(__file__).with_name('data') / f'watch-{WHO}.last'
@@ -28,7 +28,7 @@ while True:
     try:
         if time.time() - beat > 60:   # 不再发送这个的成员算作离线，消息会转给别人
             call('/api/presence', {'who': WHO}); beat = time.time()
-        msgs = call(f'/api/state?who={WHO}')['messages']
+        msgs = call('/api/state?who=' + urllib.parse.quote(WHO))['messages']
         if last is None: last = max((m['id'] for m in msgs), default=0)   # 第一次运行：从现在开始
         for m in msgs:
             if m['id'] <= last: continue

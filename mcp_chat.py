@@ -3,7 +3,7 @@
 CHAT_WHO 是这个智能体在 config.json 里的成员 id。由聊天服务器自己驱动的成员（例如 “codex” 成员）的最终消息
 由 server.py 发出，所以它只有 read_messages 和 react；其他智能体还有 send_message 和 set_status。
 """
-import json, os, sys, urllib.request
+import json, os, sys, urllib.parse, urllib.request
 
 WHO = os.environ.get('CHAT_WHO', 'Claude')
 API = os.environ.get('CHAT_API', 'http://127.0.0.1:8791')
@@ -37,7 +37,7 @@ def tools():
 
 def call(name, a):
     if name == 'read_messages':
-        st = api('/api/state?who=' + WHO)
+        st = api('/api/state?who=' + urllib.parse.quote(WHO))
         names = {m['id']: m['name'] for m in st['members']}
         def extra(m):
             s = '  [附件 %d 个]' % len(m['images']) if m.get('images') else ''
