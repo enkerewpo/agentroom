@@ -622,6 +622,7 @@ function Segments({ value, onChange, options }: { value: string; onChange: (v: s
 }
 
 // Long working directories keep only their last two folders in the list; the full path shows on hover.
+const RECENT = 150   // messages rendered at first; older ones load on request
 const tailPath = (p?: string) => { const parts = (p ?? "").split("/").filter(Boolean); return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : p ?? "" }
 const sessionOptions = (list: Session[]): Option[] => list.map((x) => ({
   value: x.id, label: x.title || tailPath(x.project) || x.id, full: [x.title, x.project, x.id].filter(Boolean).join("\n"),
@@ -797,12 +798,14 @@ export default function App() {
   const vp = useVisibleViewport()
   const list = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
-  const lastSig = useRef("")
+  const ver = useRef("")   // version of the chat log the page last received
+  const [older, setOlder] = useState(0)   // how many messages before the latest RECENT are shown
   const firstId = useRef<number | null>(null)   // messages after this one arrived while the page was open, and fade in
 
   useEffect(() => {
     const poll = async () => {
-      const res = await fetch("api/state").catch(() => null)
+      if (document.hidden && firstId.current !== null) return   // a phone in the background should not keep downloading
+      const res = await fetch(`api/state?v=${ver.current}`).catch(() => null)
       if (!res) return
       if (res.status === 401) { setNeedLogin(true); return }
       setNeedLogin(false)
@@ -817,10 +820,9 @@ export default function App() {
         : { title: r.title, default_agent: r.default_agent, rules: r.rules, shared_dir: r.shared_dir, adapter_types: r.adapter_types ?? [] }))
       const ag = r.members.filter((m: Member) => !m.human && !m.former).map((m: Member) => m.id)
       setAgents((a) => (a.join() === ag.join() ? a : ag))
-      // Keep the old message objects unless something changed, so memoized rows are not re-rendered every second.
-      const sig = JSON.stringify(r.messages)
-      if (sig !== lastSig.current) {
-        lastSig.current = sig
+      // Messages come only when the log changed. Keep the old objects of unchanged ones, so memoized rows are not re-rendered.
+      if (r.messages) {
+        ver.current = r.ver ?? ""
         if (firstId.current === null) firstId.current = r.messages.at(-1)?.id ?? 0
         setMsgs((old) => r.messages.map((m: Msg, i: number) => (old[i] && JSON.stringify(old[i]) === JSON.stringify(m) ? old[i] : m)))
       }
@@ -903,7 +905,11 @@ export default function App() {
 
         <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div ref={content} className={`${FRAME} pt-1 pb-4`}>
+            {msgs.length - RECENT - older > 0 && (
+              <button onClick={() => setOlder((n) => n + RECENT)} className="mx-auto my-2 block rounded-full border px-3 py-1 text-xs text-muted-foreground hover:bg-accent">
+                显示更早的消息（还有 {msgs.length - RECENT - older} 条）</button>)}
             {msgs.map((m, i) => {
+              if (i < msgs.length - RECENT - older) return null   // phones choke on rendering the whole history
               const p = msgs[i - 1]
               const day = m.day && m.day !== p?.day ? m.day : null
               const compact = !day && !!p && p.who === m.who && !!MEMBERS[m.who] && minutes(m.ts) - minutes(p.ts) >= 0 && minutes(m.ts) - minutes(p.ts) <= 5

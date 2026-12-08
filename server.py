@@ -675,6 +675,9 @@ class H(BaseHTTPRequestHandler):
 
     def send(self, code, body, ctype='application/json; charset=utf-8', headers=()):
         b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        if len(b) > 16384 and ctype.startswith('application/json') and 'gzip' in self.headers.get('Accept-Encoding', ''):
+            import gzip
+            b = gzip.compress(b, 5); headers = (*headers, ('Content-Encoding', 'gzip'))
         self.send_response(code); self.send_header('Content-Type', ctype); self.send_header('Content-Length', len(b))
         for k, v in headers: self.send_header(k, v)
         self.send_header('Cache-Control', 'no-store')
@@ -733,12 +736,17 @@ class H(BaseHTTPRequestHandler):
             members += [{'id': f['id'], 'name': f['name'], 'former': True, 'human': False, 'driven': False,
                          'avatar': 'avatars/' + f['avatar'] if f.get('avatar') else None} for f in CONF.get('former_members', []) if f['id'] not in MEMBERS]
             from urllib.parse import parse_qs, urlparse
-            viewer = parse_qs(urlparse(self.path).query).get('who', [HUMAN])[0] if self.local() else HUMAN
-            msgs = [x for x in state() if visible(x, viewer)]
-            return self.send(200, {'title': CONF.get('title', '群聊'), 'default_agent': CONF.get('default_agent'),
-                                   'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED), 'board': board,
-                                   'adapter_types': sorted(adapters.ADAPTERS), 'members': members, 'commands': [{'name': c, 'usage': u, 'about': d} for c, _, u, d in COMMANDS], 'messages': state(), 'status': status,
-                                   'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time()} | {'messages': msgs})
+            q = parse_qs(urlparse(self.path).query)
+            viewer = q.get('who', [HUMAN])[0] if self.local() else HUMAN
+            # The page polls every second; resend the messages only when the log has changed since its last copy.
+            st = LOG.stat() if LOG.exists() else None
+            ver = f'{st.st_size}-{st.st_mtime_ns}' if st else '0'
+            body = {'title': CONF.get('title', '群聊'), 'default_agent': CONF.get('default_agent'),
+                    'rules': CONF.get('rules', RULES), 'shared_dir': str(SHARED), 'board': board,
+                    'adapter_types': sorted(adapters.ADAPTERS), 'members': members, 'commands': [{'name': c, 'usage': u, 'about': d} for c, _, u, d in COMMANDS], 'status': status,
+                    'activity': {a: list(v) for a, v in activity.items()}, 'now': time.time(), 'ver': ver}
+            if q.get('v', [''])[0] != ver: body['messages'] = [x for x in state() if visible(x, viewer)]
+            return self.send(200, body)
         if path == '/api/sessions':   # an adapter's sessions on this machine, for the add-member dialog
             from urllib.parse import parse_qs, urlparse
             t = parse_qs(urlparse(self.path).query).get('type', [''])[0]
